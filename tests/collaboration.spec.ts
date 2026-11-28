@@ -278,7 +278,7 @@ test('split mode paints annotations in both source and preview panes', async ({ 
 
 test('the released archive contains exactly the plugin sources', () => {
   const entries = readZip(new Uint8Array(archive));
-  expect([...entries.keys()].sort()).toEqual(['README.md', 'plugin.json', 'view.html', 'view.js']);
-  for (const [name, data] of entries) expect(Buffer.from(data).equals(fs.readFileSync(path.join(source, name))), name).toBe(true);
+  expect([...entries.keys()].sort()).toEqual(['LICENSE', 'README.md', 'plugin.json', 'view.html', 'view.js']);
+  for (const [name, data] of entries) expect(Buffer.from(data).equals(fs.readFileSync(name === 'LICENSE' ? path.join(repo, 'LICENSE') : path.join(source, name))), name).toBe(true);
   expect(plugin.views![0].code).toBe(fs.readFileSync(path.join(source, 'view.js'), 'utf8'));
 });

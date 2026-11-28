@@ -2,7 +2,7 @@
   "apiVersion": 1,
   "id": "example.ai-review",
   "name": "AI Review",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Review suggestions left in Markdown by an external AI. No AI service, credentials, or network access required.",
   "permissions": [
     "document.read",

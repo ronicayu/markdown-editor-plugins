@@ -10,7 +10,7 @@ Plugins for [Markdown Editor](https://github.com/ronicayu/markdown-editor-downlo
 ## Install a plugin
 
 1. Download a `.mdplugin` file from [Releases](https://github.com/ronicayu/markdown-editor-plugins/releases). Each release lists the file's SHA-256.
-2. In Markdown Editor (0.1.3-beta.4 or later), choose **Plugins → Manage Plugins…** in the menu bar.
+2. In Markdown Editor (0.1.3-beta.5 or later), choose **Plugins → Manage Plugins…** in the menu bar.
 3. Select **Install plugin package**, choose the file, review the permissions it requests, and approve.
 
 Plugins are unsigned JavaScript. Install only plugins you trust.
@@ -57,7 +57,7 @@ Install the `.mdplugin` file as above; reinstall after each change. The full API
 
 ## Repository layout
 
-- `plugins/<name>/` — one folder per plugin; each is versioned and released independently.
+- `plugins/<name>/` — one folder per plugin; each is versioned and released independently. Packages include the repository `LICENSE` unless the folder has its own.
 - `scripts/mdplugin.mjs` — validator and reproducible packer (`validate` / `pack`, `--all`).
 - `scripts/test-with-app.sh` — runs `tests/*.spec.ts` inside a Markdown Editor checkout so plugins are tested in the real editor UI.
 - `docs/api.md` — plugin API v1 reference.

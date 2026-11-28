@@ -99,7 +99,16 @@ export function zip(entries) {
 export async function pack(dir, out = 'dist') {
   const result = await validate(dir);
   if (result.errors.length) throw new Error(`${dir} is invalid:\n  - ${result.errors.join('\n  - ')}`);
-  const archive = zip(await Promise.all(result.files.map(async name => ({ name, data: await readFile(path.join(dir, name)) }))));
+  const entries = await Promise.all(result.files.map(async name => ({ name, data: await readFile(path.join(dir, name)) })));
+  // Ship the license with the plugin: the folder's own, else the nearest one above it.
+  if (!result.files.includes('LICENSE')) {
+    for (let at = path.resolve(dir, '..'); ; at = path.dirname(at)) {
+      const data = await readFile(path.join(at, 'LICENSE')).catch(() => null);
+      if (data) { entries.push({ name: 'LICENSE', data }); entries.sort((a, b) => a.name.localeCompare(b.name)); break; }
+      if (at === path.dirname(at)) break;
+    }
+  }
+  const archive = zip(entries);
   if (archive.length > LIMITS.archive) throw new Error(`${dir}: archive exceeds 2 MB.`);
   await mkdir(out, { recursive: true });
   const target = path.join(out, `${path.basename(path.resolve(dir))}-${result.manifest.version}.mdplugin`);
