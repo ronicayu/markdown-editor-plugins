@@ -1,0 +1,126 @@
+#!/usr/bin/env node
+// mdplugin: validate and pack Markdown Editor plugin folders into .mdplugin archives.
+//
+//   node scripts/mdplugin.mjs validate plugins/<name>
+//   node scripts/mdplugin.mjs pack plugins/<name> [--out dist]
+//   node scripts/mdplugin.mjs pack --all [--out dist]
+//
+// Requires Node.js 22.2+ (zlib.crc32). No dependencies.
+import { createHash } from 'node:crypto';
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { crc32, deflateRawSync } from 'node:zlib';
+
+// Mirrors the editor's API v1 rules (Markdown Editor src/plugin-manifest.ts).
+export const PERMISSIONS = ['document.read', 'document.propose', 'document.write', 'document.selection', 'document.decorate', 'ui.view'];
+const LIMITS = { entries: 200, entry: 512 * 1024, total: 2 * 1024 * 1024, archive: 2 * 1024 * 1024, resolved: 256 * 1024, code: 100000 };
+const SKIP = new Set(['node_modules', 'dist', '.DS_Store']);
+
+async function files(dir, prefix = '') {
+  const out = [];
+  for (const entry of (await readdir(path.join(dir, prefix), { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (entry.name.startsWith('.') || SKIP.has(entry.name) || /\.(spec|test)\.[cm]?[jt]s$/.test(entry.name)) continue;
+    const name = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) out.push(...await files(dir, name)); else if (entry.isFile()) out.push(name);
+  }
+  return out;
+}
+
+export async function validate(dir) {
+  const errors = [], err = message => errors.push(message);
+  const list = await files(dir);
+  let manifest;
+  try { manifest = JSON.parse(await readFile(path.join(dir, 'plugin.json'), 'utf8')); } catch (e) { return { errors: [`plugin.json: ${e.message}`], files: list }; }
+  const text = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max;
+  const m = manifest;
+  if (m.apiVersion !== 1) err('apiVersion must be 1.');
+  if (!text(m.id, 100) || !/^[a-z0-9]+(?:[.-][a-z0-9]+)+$/.test(m.id)) err('id must look like "publisher.plugin-name" (lowercase, dots or dashes).');
+  if (!text(m.name, 80)) err('name is required (max 80 characters).');
+  if (!text(m.version, 40)) err('version is required.');
+  if (typeof m.description !== 'string' || m.description.length > 1000) err('description must be a string (max 1000 characters).');
+  if (!Array.isArray(m.permissions) || m.permissions.some(p => !PERMISSIONS.includes(p))) err(`permissions must be drawn from: ${PERMISSIONS.join(', ')}.`);
+  if (!Array.isArray(m.commands) || m.commands.length > 20) err('commands must be an array (max 20); use [] for view-only plugins.');
+  const views = m.views ?? [];
+  if (!Array.isArray(views) || views.length > 10) err('views must be an array (max 10).');
+  const perms = Array.isArray(m.permissions) ? m.permissions : [];
+  const sources = {};
+  const source = async (file, where) => {
+    if (typeof file !== 'string' || !file) return err(`${where} must name a file.`);
+    if (!list.includes(file.replace(/^\.\//, ''))) return err(`${where}: "${file}" does not exist in the plugin folder.`);
+    const content = await readFile(path.join(dir, file), 'utf8');
+    if (content.length > LIMITS.code) err(`${where}: "${file}" exceeds ${LIMITS.code} characters.`);
+    sources[file] = content;
+  };
+  for (const [i, c] of (Array.isArray(m.commands) ? m.commands : []).entries()) {
+    if (!text(c?.id, 80) || !/^[a-z0-9.-]+$/.test(c.id)) err(`commands[${i}].id is invalid.`);
+    if (!text(c?.title, 100)) err(`commands[${i}].title is required.`);
+    if ('code' in (c ?? {})) err(`commands[${i}]: use "scriptFile" in a package folder, not inline "code".`);
+    await source(c?.scriptFile, `commands[${i}].scriptFile`);
+  }
+  for (const [i, v] of (Array.isArray(views) ? views : []).entries()) {
+    if (!text(v?.id, 80) || !/^[a-z0-9.-]+$/.test(v.id)) err(`views[${i}].id is invalid.`);
+    if (!text(v?.title, 100)) err(`views[${i}].title is required.`);
+    if ('html' in (v ?? {}) || 'code' in (v ?? {})) err(`views[${i}]: use "htmlFile"/"scriptFile", not inline "html"/"code".`);
+    await source(v?.htmlFile, `views[${i}].htmlFile`); await source(v?.scriptFile, `views[${i}].scriptFile`);
+    if (v?.placement !== undefined && !['dialog', 'sidebar'].includes(v.placement)) err(`views[${i}].placement must be "dialog" or "sidebar".`);
+    if (v?.autoOpen && v.placement !== 'sidebar') err(`views[${i}]: only sidebar views can autoOpen.`);
+    if (v?.selectionTitle !== undefined && !text(v.selectionTitle, 100)) err(`views[${i}].selectionTitle is invalid.`);
+    if (v?.selectionTitle && !perms.includes('document.selection')) err(`views[${i}].selectionTitle requires the document.selection permission.`);
+  }
+  if (views.length && !perms.includes('ui.view')) err('views require the ui.view permission.');
+  if (Array.isArray(m.commands) && !m.commands.length && !views.length) err('a plugin must contribute a command or a view.');
+  for (const [key, items] of [['command', m.commands], ['view', views]]) if (Array.isArray(items) && new Set(items.map(x => x?.id)).size !== items.length) err(`duplicate ${key} ids.`);
+  // Size of the resolved manifest the editor stores after installation.
+  const resolved = JSON.stringify({ ...m, commands: (m.commands ?? []).map(({ scriptFile, ...c }) => ({ ...c, code: sources[scriptFile] ?? '' })),
+    views: views.map(({ htmlFile, scriptFile, ...v }) => ({ ...v, html: sources[htmlFile] ?? '', code: sources[scriptFile] ?? '' })) });
+  if (resolved.length > LIMITS.resolved) err(`installed size ${resolved.length} exceeds ${LIMITS.resolved} characters.`);
+  if (list.length > LIMITS.entries) err(`more than ${LIMITS.entries} files.`);
+  let total = 0;
+  for (const file of list) { const { size } = await stat(path.join(dir, file)); total += size; if (size > LIMITS.entry) err(`"${file}" exceeds 512 KB.`); }
+  if (total > LIMITS.total) err('plugin folder exceeds 2 MB.');
+  return { errors, manifest, files: list };
+}
+
+// Deterministic zip: fixed timestamps and sorted paths, so identical sources give identical bytes.
+export function zip(entries) {
+  const local = [], central = []; let offset = 0;
+  for (const { name, data } of entries) {
+    const packed = deflateRawSync(data, { level: 9 }), file = Buffer.from(name), header = Buffer.alloc(30), entry = Buffer.alloc(46);
+    header.writeUInt32LE(0x04034b50, 0); header.writeUInt16LE(20, 4); header.writeUInt16LE(0x0800, 6); header.writeUInt16LE(8, 8);
+    header.writeUInt16LE(0x21, 12); header.writeUInt32LE(crc32(data), 14); header.writeUInt32LE(packed.length, 18); header.writeUInt32LE(data.length, 22); header.writeUInt16LE(file.length, 26);
+    entry.writeUInt32LE(0x02014b50, 0); entry.writeUInt16LE(20, 4); header.copy(entry, 6, 4, 28); entry.writeUInt32LE((0o100644 << 16) >>> 0, 38); entry.writeUInt32LE(offset, 42);
+    local.push(header, file, packed); central.push(entry, file); offset += 30 + file.length + packed.length;
+  }
+  const directory = Buffer.concat(central), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10); end.writeUInt32LE(directory.length, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...local, directory, end]);
+}
+
+export async function pack(dir, out = 'dist') {
+  const result = await validate(dir);
+  if (result.errors.length) throw new Error(`${dir} is invalid:\n  - ${result.errors.join('\n  - ')}`);
+  const archive = zip(await Promise.all(result.files.map(async name => ({ name, data: await readFile(path.join(dir, name)) }))));
+  if (archive.length > LIMITS.archive) throw new Error(`${dir}: archive exceeds 2 MB.`);
+  await mkdir(out, { recursive: true });
+  const target = path.join(out, `${path.basename(path.resolve(dir))}-${result.manifest.version}.mdplugin`);
+  const sha256 = createHash('sha256').update(archive).digest('hex');
+  await writeFile(target, archive); await writeFile(`${target}.sha256`, `${sha256}  ${path.basename(target)}\n`);
+  return { target, sha256, manifest: result.manifest };
+}
+
+async function main([command, ...args]) {
+  const outAt = args.indexOf('--out'), out = outAt >= 0 ? args.splice(outAt, 2)[1] : 'dist';
+  const dirs = args.includes('--all') ? (await readdir('plugins', { withFileTypes: true })).filter(d => d.isDirectory()).map(d => path.join('plugins', d.name)) : args;
+  if (!['validate', 'pack'].includes(command) || !dirs.length) { console.error('usage: mdplugin.mjs validate|pack <plugin-dir...> | --all [--out dist]'); process.exit(2); }
+  let failed = false;
+  for (const dir of dirs) {
+    try {
+      if (command === 'validate') {
+        const { errors } = await validate(dir);
+        if (errors.length) { failed = true; console.error(`✗ ${dir}\n  - ${errors.join('\n  - ')}`); } else console.log(`✓ ${dir}`);
+      } else { const { target, sha256 } = await pack(dir, out); console.log(`${target}  sha256:${sha256}`); }
+    } catch (error) { failed = true; console.error(String(error.message ?? error)); }
+  }
+  process.exit(failed ? 1 : 0);
+}
+if (import.meta.url === `file://${process.argv[1]}`) await main(process.argv.slice(2));

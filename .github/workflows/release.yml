@@ -1,0 +1,31 @@
+name: Release plugin
+# Tag <plugin-folder>-v<version>, e.g. collaboration-v0.3.0. The version must match plugin.json.
+on:
+  push: { tags: ['*-v*'] }
+permissions: { contents: write }
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - name: Resolve plugin and version
+        id: meta
+        run: |
+          tag="${GITHUB_REF_NAME}"; name="${tag%-v*}"; version="${tag##*-v}"
+          [ -f "plugins/$name/plugin.json" ] || { echo "::error::No plugins/$name"; exit 1; }
+          declared=$(node -p "require('./plugins/$name/plugin.json').version")
+          [ "$declared" = "$version" ] || { echo "::error::Tag version $version != plugin.json version $declared"; exit 1; }
+          echo "name=$name" >> "$GITHUB_OUTPUT"; echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "title=$(node -p "require('./plugins/$name/plugin.json').name") $version" >> "$GITHUB_OUTPUT"
+      - run: node scripts/mdplugin.mjs pack "plugins/${{ steps.meta.outputs.name }}"
+      - name: Publish release
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          file="dist/${{ steps.meta.outputs.name }}-${{ steps.meta.outputs.version }}.mdplugin"
+          {
+            echo "Install with **Plugins → Manage Plugins…** in Markdown Editor."
+            echo; echo "SHA-256: \`$(cut -d' ' -f1 "$file.sha256")\`"
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" "$file" "$file.sha256" --title "${{ steps.meta.outputs.title }}" --notes-file notes.md

@@ -1,0 +1,11 @@
+{
+  "name": "markdown-editor-plugins",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.2" },
+  "scripts": {
+    "validate": "node scripts/mdplugin.mjs validate --all",
+    "pack": "node scripts/mdplugin.mjs pack --all",
+    "test": "scripts/test-with-app.sh"
+  }
+}

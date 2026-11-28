@@ -1,0 +1,39 @@
+<style>
+  :root { color-scheme: light dark; font: 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; --surface: #fff; --page: #f5f7fb; --text: #253047; --muted: #68758a; --border: #dce3ed; --accent: #245cbe; }
+  @media (prefers-color-scheme: dark) { :root { --surface: #1d232e; --page: #171c24; --text: #e0e6f0; --muted: #a7b2c5; --border: #374254; --accent: #9cbdff; } }
+  * { box-sizing: border-box; } body { margin: 0; padding: 14px; background: var(--page); color: var(--text); }
+  .tools { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px; }
+  select { border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 6px; padding: 6px 8px; font: inherit; }
+  button { font: inherit; cursor: pointer; border: 0; border-radius: 6px; padding: 7px 10px; background: transparent; color: var(--accent); }
+  button:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); } button:disabled { opacity: .5; cursor: default; }
+  button.primary { background: var(--accent); color: var(--surface); font-weight: 600; }
+  button:focus-visible, select:focus-visible, article:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  p { line-height: 1.6; overflow-wrap: anywhere; white-space: pre-wrap; margin: 6px 0; }
+  small, #status, .hint { color: var(--muted); font-size: 11px; line-height: 1.5; }
+  #status { margin: 12px 0; } [hidden] { display: none !important; }
+  .card { padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); margin-bottom: 12px; box-shadow: 0 2px 6px #00000005; }
+  article.active, #compose { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .card-head { display: flex; align-items: center; gap: 8px; } .avatar { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: #dce9ff; color: #234f96; font-size: 11px; font-weight: 700; flex-shrink: 0; }
+  .person { flex: 1; } .person strong { display: block; font-size: 12px; } h2 { font-size: 11px; color: var(--muted); font-weight: 500; margin: 0; }
+  blockquote { margin: 12px 0; padding: 4px 0 4px 10px; border-left: 3px solid #e3b643; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; max-height: 100px; overflow: auto; }
+  button.anchor { text-align: left; width: 100%; padding: 0; color: inherit; }
+  textarea { display: block; width: 100%; min-height: 82px; resize: vertical; margin: 10px 0; padding: 10px; border: 1px solid var(--border); border-radius: 7px; color: var(--text); background: var(--surface); font: inherit; line-height: 1.5; }
+  textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  label { font-size: 12px; font-weight: 600; } .actions { display: flex; align-items: center; justify-content: flex-end; gap: 5px; }
+  .message + .message { border-top: 1px solid var(--border); padding-top: 10px; margin-top: 10px; }
+  .message-text { margin-top: 8px; } form.reply { margin-top: 12px; } .reply textarea { min-height: 64px; }
+  #empty { text-align: center; padding: 38px 12px; } #empty strong { display: block; margin: 10px 0 6px; } .empty-icon { font-size: 26px; color: var(--muted); }
+  #error { color: #b42318; background: #fff0ed; padding: 10px; border-radius: 7px; }
+  #notice { display: flex; align-items: center; justify-content: space-between; gap: 5px; font-size: 12px; margin-bottom: 10px; }
+</style>
+<div class="tools"><label for="filter">Comments</label><select id="filter" aria-label="Filter comments"><option value="open">Open</option><option value="all">All</option><option value="resolved">Resolved</option></select><button id="refresh" type="button" title="Refresh comments" aria-label="Refresh comments">↻</button></div>
+<p id="error" role="alert" hidden></p>
+<div id="notice" role="status" hidden><span>Comment resolved</span><button id="show-resolved" type="button">Show resolved</button></div>
+<section id="compose" class="card" hidden>
+  <div class="card-head"><span class="avatar" aria-hidden="true">Y</span><div class="person"><strong>You</strong><small>New comment</small></div></div>
+  <blockquote id="quote"></blockquote>
+  <form id="comment-form"><label for="comment">Comment</label><textarea id="comment" required maxlength="10000" placeholder="Leave feedback or mention something to improve…"></textarea><div class="actions"><button id="cancel-comment" type="button">Cancel</button><button class="primary" type="submit">Add comment</button></div></form>
+</section>
+<div id="threads" aria-label="Comment threads"></div>
+<div id="empty" hidden><span class="empty-icon" aria-hidden="true">☷</span><strong>No comments here yet</strong><p class="hint">Select text in the document and choose Add comment to start a conversation.</p></div>
+<p id="status" role="status">Loading document…</p>

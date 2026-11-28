@@ -1,0 +1,38 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - run: node scripts/mdplugin.mjs validate --all
+      - run: node scripts/mdplugin.mjs pack --all
+      - uses: actions/upload-artifact@v4
+        with: { name: plugins, path: dist/ }
+  editor-e2e:
+    # Installs every plugin in the real editor UI. The editor repository is private,
+    # so this needs APP_REPO_TOKEN (read access to ronicayu/markdown-editor). Without
+    # it, the job is skipped and only packaging is checked.
+    runs-on: ubuntu-latest
+    env: { HAS_TOKEN: "${{ secrets.APP_REPO_TOKEN != '' }}" }
+    steps:
+      - if: env.HAS_TOKEN != 'true'
+        run: echo "::notice::APP_REPO_TOKEN is not configured; editor end-to-end tests skipped."
+      - if: env.HAS_TOKEN == 'true'
+        uses: actions/checkout@v4
+      - if: env.HAS_TOKEN == 'true'
+        uses: actions/checkout@v4
+        with: { repository: ronicayu/markdown-editor, token: "${{ secrets.APP_REPO_TOKEN }}", path: app }
+      - if: env.HAS_TOKEN == 'true'
+        uses: actions/setup-node@v4
+        with: { node-version: '24', cache: npm, cache-dependency-path: app/package-lock.json }
+      - if: env.HAS_TOKEN == 'true'
+        run: npm ci && npx playwright install --with-deps webkit
+        working-directory: app
+      - if: env.HAS_TOKEN == 'true'
+        run: APP_DIR=app scripts/test-with-app.sh
