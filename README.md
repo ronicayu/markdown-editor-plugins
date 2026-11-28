@@ -65,3 +65,7 @@ Install the `.mdplugin` file as above; reinstall after each change. The full API
 ## Release a plugin
 
 Bump `version` in `plugins/<name>/plugin.json`, merge, then push a tag `<name>-v<version>`, for example `collaboration-v0.3.0`. The release workflow checks the version, builds the archive, and publishes it with its SHA-256 to GitHub Releases.
+
+## License
+
+[MIT](LICENSE)
