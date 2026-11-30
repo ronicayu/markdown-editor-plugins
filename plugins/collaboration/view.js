@@ -10,6 +10,8 @@ let writing = false;
 let loadSequence = 0;
 let refreshTimer;
 const replyDrafts = new Map();
+const editDrafts = new Map();
+let deletingThreadId = null;
 
 function decode(text) {
   const start = text.lastIndexOf(START);
@@ -73,14 +75,37 @@ function render() {
       if (thread.resolved) { $('filter').value = 'open'; activeId = thread.id; render(); void decorate().catch(showError); }
       else $('notice').hidden = false;
     }); });
-    heading.append(person, toggle); card.append(heading);
+    const deleteThread = element('button', deletingThreadId === thread.id ? 'Confirm delete' : 'Delete', 'thread-delete'); deleteThread.type = 'button'; deleteThread.setAttribute('aria-label', deletingThreadId === thread.id ? `Confirm delete comment thread ${thread.id}` : `Delete comment thread ${thread.id}`); deleteThread.title = 'Delete comment thread';
+    deleteThread.addEventListener('click', () => {
+      if (deletingThreadId !== thread.id) { deletingThreadId = thread.id; render(); return; }
+      void change(next => { next.threads = next.threads.filter(t => t.id !== thread.id); }).then(changed => { if (changed) { deletingThreadId = null; if (activeId === thread.id) activeId = null; } });
+    });
+    heading.append(person, toggle, deleteThread); card.append(heading);
     const anchor = element('button', undefined, 'anchor'); anchor.type = 'button'; anchor.setAttribute('aria-label', 'Go to quoted text'); anchor.append(element('blockquote', thread.anchor.quote));
     anchor.addEventListener('click', () => selectThread(thread.id, !thread.resolved)); card.append(anchor);
     if (quoteLocation(thread.anchor) === null) card.append(element('small', 'Source location unavailable. This thread retains the original quoted text.'));
-    for (const message of thread.messages) {
+    for (let messageIndex = 0; messageIndex < thread.messages.length; messageIndex++) {
+      const message = thread.messages[messageIndex];
       const body = element('div', undefined, 'message');
       if (message !== thread.messages[0]) body.append(element('strong', message.author || 'You'));
-      body.append(element('p', message.text, 'message-text'));
+      const editKey = `${thread.id}:${messageIndex}`;
+      if (editDrafts.has(editKey)) {
+        const form = element('form', undefined, 'message-edit');
+        const input = element('textarea'); input.required = true; input.maxLength = 10000; input.setAttribute('aria-label', 'Edit comment'); input.value = editDrafts.get(editKey); input.addEventListener('input', () => editDrafts.set(editKey, input.value));
+        const actions = element('div', undefined, 'actions');
+        const cancel = element('button', 'Cancel'); cancel.type = 'button'; cancel.addEventListener('click', () => { editDrafts.delete(editKey); render(); });
+        const save = element('button', 'Save', 'primary'); save.type = 'submit';
+        actions.append(cancel, save); form.append(input, actions);
+        form.addEventListener('submit', event => { event.preventDefault(); const text = input.value.trim(); if (!text) return; void change(next => { const live = next.threads.find(t => t.id === thread.id); live.messages[messageIndex].text = text; live.messages[messageIndex].editedAt = new Date().toISOString(); }).then(changed => { if (changed) editDrafts.delete(editKey); }); });
+        body.append(form);
+      } else {
+        body.append(element('p', message.text, 'message-text'));
+        if (message.editedAt) body.append(element('small', `Edited ${new Date(message.editedAt).toLocaleString()}`));
+        const tools = element('div', undefined, 'message-tools');
+        const edit = element('button', 'Edit'); edit.type = 'button'; edit.setAttribute('aria-label', `Edit comment ${messageIndex + 1}`); edit.addEventListener('click', () => { editDrafts.set(editKey, message.text); render(); document.querySelector('form.message-edit textarea')?.focus(); });
+        const remove = element('button', 'Delete'); remove.type = 'button'; remove.setAttribute('aria-label', `Delete comment ${messageIndex + 1}`); remove.addEventListener('click', () => { void change(next => { const live = next.threads.find(t => t.id === thread.id); live.messages.splice(messageIndex, 1); if (!live.messages.length) next.threads = next.threads.filter(t => t.id !== thread.id); }).then(changed => { if (changed && activeId === thread.id) activeId = null; }); });
+        tools.append(edit, remove); body.append(tools);
+      }
       const time = element('small', new Date(message.createdAt).toLocaleString()); time.title = message.createdAt; body.append(time); card.append(body);
     }
     if (thread.id === activeId && !thread.resolved) {
