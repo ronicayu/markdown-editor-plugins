@@ -121,6 +121,18 @@ A view owns its HTML, CSS, and JavaScript. `code` is an async function body rece
 
 Frames use `sandbox="allow-scripts"` without same-origin access. A hash-authorized bootstrap creates plugin scripts inside the frame; a MessageChannel provides the narrow API. Frame CSP disables network requests, nested frames, workers, and form navigation. Disabling, replacing, or removing a plugin closes its frame and invalidates pending writes. Dialogs are active only while open. A sidebar remains active while hidden so its decorations and document subscriptions continue to work; disabling/removing its plugin destroys it. Only one plugin view session runs at a time in this first host version.
 
+### Light and dark appearance
+
+View frames follow the editor's theme, not just the system's. When the user picks **Light**, **Dark**, or **Follow System**, the host changes `prefers-color-scheme` for every frame, including plugin views. The change is live, so an open view switches immediately. Frames cannot read the host's CSS variables, so define your own colors and switch them with the media query:
+
+```css
+:root { color-scheme: light dark; --surface: #fff; --text: #253047; }
+@media (prefers-color-scheme: dark) { :root { --surface: #1d232e; --text: #e0e6f0; } }
+body { background: var(--surface); color: var(--text); }
+```
+
+`color-scheme: light dark` also gives native form controls and scrollbars the matching appearance. Hosts before Markdown Editor 0.1.4-beta.1 follow only the system appearance.
+
 ## Safety and limitations
 
 The host renders results as text, validates permission and edit ranges, and requires either per-edit approval or installation-time `document.write` permission before applying changes. It checks the active document, captured text, pending conflicts, and disk content before applying. Stale results are rejected, not automatically merged. Disabling, removing, or replacing a plugin invalidates its outstanding proposal. Plugin edits use the editor's undo, dirty-state, and draft-recovery mechanisms; plugins cannot save directly.
