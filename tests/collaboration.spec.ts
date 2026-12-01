@@ -73,14 +73,19 @@ test('reads and edits the Markdown Collab inline thread format', async ({ page }
   expect(disk).not.toContain('<!--mc:a:a1b2c-->'); expect(disk).not.toContain('<!--mc:t ');
 });
 
-async function selectRendered(page: Page, startText: string, endText: string) {
-  await page.locator('#preview').evaluate((root, [startText, endText]) => {
+// Selects from the nth rendered occurrence of startText to the next endText after it.
+async function selectRendered(page: Page, startText: string, endText: string, nth = 0, root = '#preview') {
+  await page.locator(root).first().evaluate((root, [startText, endText, nth]) => {
     const nodes: Text[] = []; const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let n; (n = walker.nextNode());) nodes.push(n as Text);
-    const start = nodes.find(n => n.data.includes(startText))!, end = nodes.find(n => n.data.includes(endText))!;
-    const range = document.createRange(); range.setStart(start, start.data.indexOf(startText)); range.setEnd(end, end.data.indexOf(endText) + endText.length);
+    const starts: [Text, number][] = [];
+    for (const n of nodes) for (let at = n.data.indexOf(startText as string); at >= 0; at = n.data.indexOf(startText as string, at + 1)) starts.push([n, at]);
+    const [start, at] = starts[nth as number];
+    let end: [Text, number] | null = null;
+    for (let i = nodes.indexOf(start); i < nodes.length && !end; i++) { const from = nodes[i] === start ? at : 0, hit = nodes[i].data.indexOf(endText as string, from); if (hit >= 0) end = [nodes[i], hit + (endText as string).length]; }
+    const range = document.createRange(); range.setStart(start, at); range.setEnd(end![0], end![1]);
     const selection = window.getSelection()!; selection.removeAllRanges(); selection.addRange(range);
-  }, [startText, endText]);
+  }, [startText, endText, nth] as const);
 }
 
 test('Read view selections across formatting and paragraphs get inline anchor markers', async ({ page }) => {
@@ -121,14 +126,48 @@ test('legacy Markdown Editor comments migrate to inline anchors on the next chan
   expect(disk).toContain('"id":"c2"');
 });
 
-test('ambiguous Read view selections explain how to anchor them', async ({ page }) => {
+test('repeated text anchors the occurrence that was selected in Read view', async ({ page }) => {
+  await open(page, '# Review\n\nRepeat me. **Repeat** me.\n\n- Repeat me.\n'); await install(page);
+  for (const [nth, note] of [[1, 'Second one.'], [2, 'Third one.'], [0, 'First one.']] as const) {
+    await selectRendered(page, 'Repeat', 'me', nth);
+    await page.getByRole('button', { name: 'Add comment', exact: true }).click();
+    await frame(page).getByLabel('Comment', { exact: true }).fill(note);
+    await frame(page).getByRole('button', { name: 'Add comment', exact: true }).click();
+    await expect(frame(page).getByRole('article').filter({ hasText: note })).toHaveCount(1);
+  }
+  await expect(frame(page).getByRole('alert')).toBeHidden();
+  await page.locator('#save-file').click(); await expect(page.locator('#save-file')).toBeDisabled();
+  const disk = await page.evaluate(() => (window as any).diskText('/workspace/first.md')) as string;
+  expect(disk).toMatch(/^# Review\n\n<!--mc:a:(\w+)-->Repeat me<!--mc:\/a:\1-->\. <!--mc:a:(\w+)-->\*\*Repeat\*\* me<!--mc:\/a:\2-->\.\n\n- <!--mc:a:(\w+)-->Repeat me<!--mc:\/a:\3-->\.\n/);
+  const threads = disk.split('<!--mc:threads:begin-->')[1];
+  for (const [i, note] of ['First one.', 'Second one.', 'Third one.'].entries()) {
+    const anchorId = [...disk.matchAll(/<!--mc:a:(\w+)-->/g)][i][1];
+    expect(threads).toMatch(new RegExp(`"id":"${anchorId}"[^\n]*"body":"${note.replace('.', '\\.')}"`));
+  }
+});
+
+test('repeated text anchors the selected occurrence in Visual Edit', async ({ page }) => {
   await open(page, '# Review\n\nRepeat me. Repeat me.\n'); await install(page);
-  await selectRendered(page, 'Repeat', 'me');
+  await page.locator('#toggle-edit').click(); await expect(page.locator('.ProseMirror')).toBeVisible();
+  await selectRendered(page, 'Repeat', 'me', 1, '.ProseMirror');
   await page.getByRole('button', { name: 'Add comment', exact: true }).click();
-  await frame(page).getByLabel('Comment', { exact: true }).fill('Which one?');
+  await frame(page).getByLabel('Comment', { exact: true }).fill('The second one.');
   await frame(page).getByRole('button', { name: 'Add comment', exact: true }).click();
-  await expect(frame(page).getByRole('alert')).toContainText('appears 2 times');
-  await expect(frame(page).getByLabel('Comment', { exact: true })).toHaveValue('Which one?');
+  await expect(frame(page).getByRole('article')).toContainText('The second one.');
+  await page.locator('#save-file').click(); await expect(page.locator('#save-file')).toBeDisabled();
+  expect(await page.evaluate(() => (window as any).diskText('/workspace/first.md'))).toContain('Repeat me. <!--mc:a:');
+});
+
+test('CRLF Read view selections use exact source offsets', async ({ page }) => {
+  await open(page, '# Review\r\n\r\nRepeat me.\r\n\r\nRepeat me.\r\n'); await install(page);
+  await selectRendered(page, 'Repeat', 'me', 1);
+  await page.getByRole('button', { name: 'Add comment', exact: true }).click();
+  await frame(page).getByLabel('Comment', { exact: true }).fill('CRLF second.');
+  await frame(page).getByRole('button', { name: 'Add comment', exact: true }).click();
+  await expect(frame(page).getByRole('article')).toContainText('CRLF second.');
+  await page.locator('#save-file').click(); await expect(page.locator('#save-file')).toBeDisabled();
+  const disk = await page.evaluate(() => (window as any).diskText('/workspace/first.md')) as string;
+  expect(disk).toMatch(/^# Review\r\n\r\nRepeat me\.\r\n\r\n<!--mc:a:(\w+)-->Repeat me<!--mc:\/a:\1-->\.\r\n/);
 });
 
 test('docked plugin UI persists quotes, replies, resolve and reopen without a modal', async ({ page }) => {

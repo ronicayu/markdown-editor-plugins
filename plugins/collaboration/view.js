@@ -57,24 +57,35 @@ function hiddenMask(text, fences, spans) {
   return mask;
 }
 function wordKey(text) { let key = ''; for (const ch of text) if (isWord(ch)) key += ch.toLowerCase(); return key; }
-function locateRendered(text, mask, want) {
+function project(text, mask) {
   let key = ''; const pos = [];
   for (let i = 0; i < text.length;) { const ch = charAt(text, i); if (!mask[i] && isWord(ch)) { const low = ch.toLowerCase(); key += low; for (let k = 0; k < low.length; k++) pos.push(i); } i += ch.length; }
-  const hits = []; for (let at = key.indexOf(want); at >= 0 && hits.length < 100; at = key.indexOf(want, at + 1)) hits.push(at);
+  return { key, pos };
+}
+function locateRendered(text, { key, pos }, want) {
+  const hits = []; for (let at = key.indexOf(want); at >= 0; at = key.indexOf(want, at + 1)) hits.push(at);
   return hits.map(hit => { const last = pos[hit + want.length - 1]; return { from: pos[hit], to: last + charAt(text, last).length }; });
 }
 // Returns the source range to wrap, or throws a message the user can act on.
 function anchorRange(body, sel) {
   const fences = fencedBlocks(body), spans = codeSpans(body, fences), quote = sel.text;
   let from, to;
-  if (Number.isInteger(sel.from) && Number.isInteger(sel.to) && sel.to <= body.length && body.slice(sel.from, sel.to) === quote) { from = sel.from; to = sel.to; }
+  const want = wordKey(quote), projection = project(body, hiddenMask(body, fences, spans));
+  const hinted = Number.isInteger(sel.from) && Number.isInteger(sel.to) && sel.from >= 0 && sel.from < sel.to && sel.to <= body.length;
+  // The editor reports exact source offsets for Read view selections; they may span Markdown syntax.
+  const visibleKey = (a, b) => projection.key.slice(projection.pos.findIndex(p => p >= a) >>> 0, (() => { let n = 0; for (const p of projection.pos) if (p < b) n++; return n; })());
+  if (hinted && (body.slice(sel.from, sel.to) === quote || (want && visibleKey(sel.from, sel.to) === want))) { from = sel.from; to = sel.to; }
   else {
-    const want = wordKey(quote);
     if (!want) throw new Error('Select at least one word to comment on.');
-    const hits = locateRendered(body, hiddenMask(body, fences, spans), want);
+    const hits = locateRendered(body, projection, want);
     if (!hits.length) throw new Error('The selected text could not be found in the Markdown source. Try selecting it in Source view.');
-    if (hits.length > 1) throw new Error(`The selected text appears ${hits.length} times in this document. Select a longer passage, or select it in Source view.`);
-    ({ from, to } = hits[0]);
+    let hit = hits[0];
+    if (hits.length > 1) {
+      if (Number.isInteger(sel.occurrence) && sel.occurrences === hits.length) hit = hits[sel.occurrence];
+      else if (hinted) hit = hits.reduce((best, h) => Math.abs(h.from - sel.from) < Math.abs(best.from - sel.from) ? h : best);
+      else throw new Error(`The selected text appears ${hits.length} times in this document, and this version of Markdown Editor does not report which one you selected. Select it in Source view, or update Markdown Editor.`);
+    }
+    ({ from, to } = hit);
     const lead = /^[^\p{L}\p{N}]*/u.exec(quote.trimStart())[0], trail = /[^\p{L}\p{N}]*$/u.exec(quote.trimEnd())[0];
     if (lead && body.slice(from - lead.length, from) === lead) from -= lead.length;
     if (trail && body.slice(to, to + trail.length) === trail) to += trail.length;
