@@ -73,6 +73,64 @@ test('reads and edits the Markdown Collab inline thread format', async ({ page }
   expect(disk).not.toContain('<!--mc:a:a1b2c-->'); expect(disk).not.toContain('<!--mc:t ');
 });
 
+async function selectRendered(page: Page, startText: string, endText: string) {
+  await page.locator('#preview').evaluate((root, [startText, endText]) => {
+    const nodes: Text[] = []; const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n; (n = walker.nextNode());) nodes.push(n as Text);
+    const start = nodes.find(n => n.data.includes(startText))!, end = nodes.find(n => n.data.includes(endText))!;
+    const range = document.createRange(); range.setStart(start, start.data.indexOf(startText)); range.setEnd(end, end.data.indexOf(endText) + endText.length);
+    const selection = window.getSelection()!; selection.removeAllRanges(); selection.addRange(range);
+  }, [startText, endText]);
+}
+
+test('Read view selections across formatting and paragraphs get inline anchor markers', async ({ page }) => {
+  const text = '# Review\n\nSome **bold text** and a [link](https://example.com) here.\n\nSecond paragraph.\n';
+  await open(page, text); await install(page);
+  await selectRendered(page, 'bold text', 'link');
+  await page.getByRole('button', { name: 'Add comment', exact: true }).click();
+  await frame(page).getByLabel('Comment', { exact: true }).fill('Across formatting.');
+  await frame(page).getByRole('button', { name: 'Add comment', exact: true }).click();
+  await expect(frame(page).getByRole('article')).toContainText('Across formatting.');
+  await expect(page.locator('[data-decoration-id]').first()).toBeVisible();
+  await selectRendered(page, 'here.', 'Second');
+  await page.getByRole('button', { name: 'Add comment', exact: true }).click();
+  await frame(page).getByLabel('Comment', { exact: true }).fill('Across paragraphs.');
+  await frame(page).getByRole('button', { name: 'Add comment', exact: true }).click();
+  await expect(frame(page).getByRole('article')).toHaveCount(2);
+  await page.locator('#save-file').click(); await expect(page.locator('#save-file')).toBeDisabled();
+  const disk = await page.evaluate(() => (window as any).diskText('/workspace/first.md')) as string;
+  expect(disk).toMatch(/Some <!--mc:a:([a-z0-9]+)-->\*\*bold text\*\* and a \[link\]\(https:\/\/example\.com\)<!--mc:\/a:\1--> /);
+  expect(disk).toMatch(/<!--mc:a:([a-z0-9]+)-->here\.\n\nSecond<!--mc:\/a:\1--> paragraph/);
+  expect(disk.match(/<!--mc:t /g)).toHaveLength(2);
+  await expect(page.locator('#preview strong')).toHaveText('bold text');
+  await expect(page.locator('#preview a')).toHaveText('link');
+});
+
+test('legacy Markdown Editor comments migrate to inline anchors on the next change', async ({ page }) => {
+  const legacy = '<!--mdview-collaboration:v1 {"version":1,"threads":[{"id":"3f2b9c1e-1111-4a2b-9c3d-123456789abc","resolved":false,"anchor":{"quote":"Select this text","from":10,"to":26,"prefix":"","suffix":""},"messages":[{"text":"Old comment","createdAt":"2026-11-27T00:00:00.000Z"}]}]} -->';
+  await open(page, initial + '\n' + legacy + '\n'); await install(page);
+  await expect(frame(page).getByRole('article')).toContainText('Old comment');
+  await frame(page).getByRole('button', { name: 'Reply…', exact: true }).click();
+  await frame(page).getByLabel('Reply', { exact: true }).fill('Migrated reply');
+  await frame(page).getByRole('button', { name: 'Add reply', exact: true }).click();
+  await expect(frame(page).getByRole('article')).toContainText('Migrated reply');
+  await page.locator('#save-file').click(); await expect(page.locator('#save-file')).toBeDisabled();
+  const disk = await page.evaluate(() => (window as any).diskText('/workspace/first.md')) as string;
+  expect(disk).not.toContain('mdview-collaboration:v1');
+  expect(disk).toMatch(/<!--mc:a:([a-z0-9]{1,12})-->Select this text<!--mc:\/a:\1--> for feedback\./);
+  expect(disk).toContain('"id":"c2"');
+});
+
+test('ambiguous Read view selections explain how to anchor them', async ({ page }) => {
+  await open(page, '# Review\n\nRepeat me. Repeat me.\n'); await install(page);
+  await selectRendered(page, 'Repeat', 'me');
+  await page.getByRole('button', { name: 'Add comment', exact: true }).click();
+  await frame(page).getByLabel('Comment', { exact: true }).fill('Which one?');
+  await frame(page).getByRole('button', { name: 'Add comment', exact: true }).click();
+  await expect(frame(page).getByRole('alert')).toContainText('appears 2 times');
+  await expect(frame(page).getByLabel('Comment', { exact: true })).toHaveValue('Which one?');
+});
+
 test('docked plugin UI persists quotes, replies, resolve and reopen without a modal', async ({ page }) => {
   await open(page); await install(page); await compose(page, 'Please clarify this for our AI collaborator.');
   await expect(frame(page).getByRole('article')).toContainText('Please clarify this for our AI collaborator.');

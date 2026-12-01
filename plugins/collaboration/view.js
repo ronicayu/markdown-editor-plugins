@@ -17,6 +17,100 @@ function markerLocation(text, id) {
   const from = a + open.length, b = text.indexOf(close, from); if (b < 0) return null;
   return { from, to: b, quote: text.slice(from, b) };
 }
+// ---- Anchoring: map a rendered (Read/Visual Edit) selection to Markdown source ----
+const FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/;
+const ATOMS = /<!--[\s\S]*?-->|<\/?[A-Za-z][\w:-]*(?:\s[^<>]*)?\/?>|&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);/gi;
+const isWord = ch => /[\p{L}\p{N}]/u.test(ch);
+const charAt = (text, at) => String.fromCodePoint(text.codePointAt(at));
+function stripMarkers(text) { return text.replace(/<!--mc:\/?a:[a-z0-9]{1,12}-->/g, ''); }
+function fencedBlocks(text) {
+  const ranges = []; let open = null, at = 0;
+  for (const line of text.split('\n')) {
+    const fence = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (!open) { if (fence) open = { from: at, mark: fence[1] }; }
+    else if (fence && fence[1][0] === open.mark[0] && fence[1].length >= open.mark.length && !line.slice(fence[0].length).trim()) { ranges.push([open.from, at + line.length]); open = null; }
+    at += line.length + 1;
+  }
+  if (open) ranges.push([open.from, text.length]);
+  return ranges;
+}
+function codeSpans(text, fences) {
+  const spans = [], re = /(`+)(?!`)[\s\S]*?[^`]\1(?!`)/g;
+  for (let m; (m = re.exec(text));) if (!fences.some(([a, b]) => m.index >= a && m.index < b)) spans.push([m.index, m.index + m[0].length]);
+  return spans;
+}
+// Source characters that never appear as rendered text.
+function hiddenMask(text, fences, spans) {
+  const mask = new Uint8Array(text.length), hide = (a, b) => mask.fill(1, a, b);
+  const each = (re, fn) => { re.lastIndex = 0; for (let m; (m = re.exec(text));) { fn(m.index, m.index + m[0].length); if (!m[0].length) re.lastIndex++; } };
+  const fm = FRONTMATTER.exec(text); if (fm) hide(0, fm[0].length);
+  each(ATOMS, hide);
+  each(/!\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)/g, hide);
+  each(/\]\((?:[^()\n]|\([^()\n]*\))*\)/g, hide);
+  each(/\]\[[^\]\n]*\]/g, hide);
+  each(/^ {0,3}\[[^\]\n]+\]:[^\n]*$/gm, hide);
+  each(/^[ \t]*(?:>[ \t]?)*[ \t]*\d{1,9}[.)](?=[ \t])/gm, hide);
+  each(/^[ \t]*(?:>[ \t]?)*[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+\[[ xX]\]/gm, hide);
+  // Code is shown literally, except the fence lines themselves.
+  for (const [a, b] of [...fences, ...spans]) mask.fill(0, a, b);
+  for (const [a, b] of fences) { const first = text.indexOf('\n', a); hide(a, first < 0 || first > b ? b : first); const last = text.lastIndexOf('\n', b - 1); if (last > a) hide(last, b); }
+  return mask;
+}
+function wordKey(text) { let key = ''; for (const ch of text) if (isWord(ch)) key += ch.toLowerCase(); return key; }
+function locateRendered(text, mask, want) {
+  let key = ''; const pos = [];
+  for (let i = 0; i < text.length;) { const ch = charAt(text, i); if (!mask[i] && isWord(ch)) { const low = ch.toLowerCase(); key += low; for (let k = 0; k < low.length; k++) pos.push(i); } i += ch.length; }
+  const hits = []; for (let at = key.indexOf(want); at >= 0 && hits.length < 100; at = key.indexOf(want, at + 1)) hits.push(at);
+  return hits.map(hit => { const last = pos[hit + want.length - 1]; return { from: pos[hit], to: last + charAt(text, last).length }; });
+}
+// Returns the source range to wrap, or throws a message the user can act on.
+function anchorRange(body, sel) {
+  const fences = fencedBlocks(body), spans = codeSpans(body, fences), quote = sel.text;
+  let from, to;
+  if (Number.isInteger(sel.from) && Number.isInteger(sel.to) && sel.to <= body.length && body.slice(sel.from, sel.to) === quote) { from = sel.from; to = sel.to; }
+  else {
+    const want = wordKey(quote);
+    if (!want) throw new Error('Select at least one word to comment on.');
+    const hits = locateRendered(body, hiddenMask(body, fences, spans), want);
+    if (!hits.length) throw new Error('The selected text could not be found in the Markdown source. Try selecting it in Source view.');
+    if (hits.length > 1) throw new Error(`The selected text appears ${hits.length} times in this document. Select a longer passage, or select it in Source view.`);
+    ({ from, to } = hits[0]);
+    const lead = /^[^\p{L}\p{N}]*/u.exec(quote.trimStart())[0], trail = /[^\p{L}\p{N}]*$/u.exec(quote.trimEnd())[0];
+    if (lead && body.slice(from - lead.length, from) === lead) from -= lead.length;
+    if (trail && body.slice(to, to + trail.length) === trail) to += trail.length;
+  }
+  while (from < to && /\s/.test(body[from])) from++;
+  while (to > from && /\s/.test(body[to - 1])) to--;
+  // Keep emphasis delimiters and link brackets balanced inside the markers.
+  for (let changed = true; changed;) {
+    changed = false;
+    const inner = body.slice(from, to), before = /[*_~]+$/.exec(body.slice(Math.max(0, from - 3), from))?.[0], after = /^[*_~]+/.exec(body.slice(to, to + 3))?.[0];
+    if (before && inner.includes(before)) { from -= before.length; changed = true; }
+    if (after && inner.includes(after)) { to += after.length; changed = true; }
+    const opens = (inner.match(/\[/g) || []).length, closes = (inner.match(/\]/g) || []).length;
+    if (closes > opens && body[from - 1] === '[') { from -= body[from - 2] === '!' ? 2 : 1; changed = true; }
+    if (opens > closes) { const m = /^[^\[\]\n]*\](?:\((?:[^()\n]|\([^()\n]*\))*\)|\[[^\]\n]*\])?/.exec(body.slice(to)); if (m) { to += m[0].length; changed = true; } }
+  }
+  // Never split a comment, tag, entity or inline code span.
+  ATOMS.lastIndex = 0;
+  for (let m; (m = ATOMS.exec(body));) { const a = m.index, b = a + m[0].length; if (from > a && from < b) from = a; if (to > a && to < b) to = b; }
+  for (const [a, b] of spans) { if (from > a && from < b) from = a; if (to > a && to < b) to = b; }
+  const fm = FRONTMATTER.exec(body);
+  if (fm && from < fm[0].length) throw new Error('Comments cannot be attached to document front matter.');
+  if (fences.some(([a, b]) => (from > a && from < b) || (to > a && to < b))) throw new Error('Comments cannot start or end inside a code block. Select the whole block or text outside it.');
+  if (from >= to) throw new Error('Select at least one word to comment on.');
+  return { from, to };
+}
+// Approximate rendered text of an anchored source range, used to paint highlights in Read view.
+function displayText(source) {
+  return stripMarkers(source).replace(/<!--[\s\S]*?-->/g, '').replace(/!\[[^\]\n]*\]\([^)\n]*\)/g, '')
+    .replace(/\[([^\]\n]*)\](?:\((?:[^()\n]|\([^()\n]*\))*\)|\[[^\]\n]*\])/g, '$1').replace(/<\/?[A-Za-z][\w:-]*(?:\s[^<>]*)?\/?>/g, '')
+    .replace(/^[ \t]*(?:>[ \t]?)*[ \t]*(?:#{1,6}[ \t]+|(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?/gm, '')
+    .replace(/\\([\\`*_{}\[\]()#+\-.!>~|])/g, '$1').replace(/`+/g, '')
+    .replace(/(?<![\p{L}\p{N}])[*_~]+|[*_~]+(?![\p{L}\p{N}])/gu, '')
+    .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+    .replace(/\s+/g, ' ').trim();
+}
 function decode(text) {
   const begin = text.lastIndexOf(START); legacyRegion = null;
   if (begin >= 0) {
@@ -28,14 +122,16 @@ function decode(text) {
       if (!line.startsWith('<!--mc:t ') || !line.endsWith('-->')) throw new Error('Invalid collaboration thread metadata.');
       let thread; try { thread = JSON.parse(line.slice('<!--mc:t '.length, -3)); } catch { throw new Error('Invalid collaboration thread JSON.'); }
       if (!thread || typeof thread.id !== 'string' || !thread.id || thread.id.length > 12 || (thread.status !== 'open' && thread.status !== 'resolved') || typeof thread.quote !== 'string' || !Array.isArray(thread.comments)) throw new Error('Invalid collaboration thread metadata.');
-      const comments = [];
+      const messages = [];
       for (const comment of thread.comments) {
-        if (!comment || typeof comment.id !== 'string' || typeof comment.author !== 'string' || typeof comment.ts !== 'string' || typeof comment.body !== 'string' || comment.deleted === true) continue;
-        comments.push({ id: comment.id, text: comment.body, author: comment.author, createdAt: comment.ts, editedAt: comment.editedTs });
+        if (!comment || typeof comment.id !== 'string' || typeof comment.author !== 'string' || typeof comment.ts !== 'string' || typeof comment.body !== 'string') throw new Error('Invalid collaboration comment metadata.');
+        const { id, author, ts, body, editedTs, deleted, ...extra } = comment;
+        messages.push({ id, author, text: body, createdAt: ts, editedAt: editedTs, deleted: deleted === true, extra });
       }
-      threads.push({ id: thread.id, resolved: thread.status === 'resolved', anchor: { id: thread.id, quote: thread.quote, from: null, to: null, prefix: '', suffix: '' }, messages: comments });
+      const { id, quote, status, comments, ...extra } = thread;
+      threads.push({ id, resolved: status === 'resolved', anchor: { id, quote, from: null, to: null }, messages, extra });
     }
-    for (const thread of threads) { const loc = markerLocation(text, thread.id); if (loc) { thread.anchor.from = loc.from; thread.anchor.to = loc.to; thread.anchor.quote = loc.quote; } }
+    for (const thread of threads) { const loc = markerLocation(text, thread.id); if (loc) { thread.anchor.from = loc.from; thread.anchor.to = loc.to; thread.anchor.quote = stripMarkers(loc.quote); } }
     region = { from: regionFrom, to: regionTo }; return { data: { version: 1, threads }, region };
   }
   const start = text.lastIndexOf(LEGACY);
@@ -44,7 +140,7 @@ function decode(text) {
     let value; try { value = JSON.parse(text.slice(start + LEGACY.length, end)); } catch { throw new Error('Invalid legacy collaboration metadata.'); }
     if (value.version !== 1 || !Array.isArray(value.threads)) throw new Error('Invalid legacy collaboration metadata.');
     legacyRegion = { from: start, to: end + 3 };
-    const threads = value.threads.map(t => ({ id: t.id, resolved: !!t.resolved, anchor: t.anchor, messages: (t.messages || []).map(m => ({ text: m.text, author: m.author || 'You', createdAt: m.createdAt })) }));
+    const threads = value.threads.map(t => ({ id: t.id, resolved: !!t.resolved, anchor: t.anchor, extra: {}, messages: (t.messages || []).map((m, i) => ({ id: `c${i + 1}`, text: m.text, author: m.author || 'You', createdAt: m.createdAt, deleted: false, extra: {} })) }));
     region = null; return { data: { version: 1, threads }, region: null };
   }
   region = null; return { data: { version: 1, threads: [] }, region: null };
@@ -59,10 +155,12 @@ function quoteLocation(anchor) {
 }
 async function decorate() {
   if (!snapshot || !data) return;
-  await api.documents.setDecorations(snapshot.revision, data.threads.map(thread => {
-    const from = quoteLocation(thread.anchor); const quote = thread.anchor.quote;
-    return { id: thread.id, label: `Comment: ${quote}`.slice(0, 200), quote, from, to: from === null ? null : from + quote.length, active: thread.id === activeId };
-  }).filter(item => item.from !== null));
+  await api.documents.setDecorations(snapshot.revision, data.threads.filter(t => !t.resolved).map(thread => {
+    const loc = thread.anchor.id ? markerLocation(snapshot.text, thread.anchor.id) : null;
+    const from = loc ? loc.from : quoteLocation(thread.anchor), to = loc ? loc.to : from === null ? null : from + thread.anchor.quote.length;
+    const quote = (displayText(loc ? loc.quote : thread.anchor.quote) || stripMarkers(thread.anchor.quote).trim()).slice(0, 10000);
+    return { id: thread.id, label: `Comment: ${quote}`.slice(0, 200), quote, from, to, active: thread.id === activeId };
+  }).filter(item => item.from !== null && item.to > item.from && item.quote));
 }
 function selectThread(id, reveal = false) {
   if (writing) return;
@@ -71,35 +169,37 @@ function selectThread(id, reveal = false) {
 }
 function encodeJson(next) {
   const lines = next.threads.map(thread => {
-    const comments = thread.messages.map((message, i) => {
-      const comment = { id: `c${i + 1}`, author: message.author || 'You', ts: message.createdAt || new Date().toISOString(), body: message.text };
+    const comments = thread.messages.map(message => {
+      const comment = { id: message.id, ...message.extra, author: message.author || 'You', ts: message.createdAt || new Date().toISOString(), body: message.text };
       if (message.editedAt) comment.editedTs = message.editedAt;
+      if (message.deleted) comment.deleted = true;
       return comment;
     });
-    return `<!--mc:t ${JSON.stringify({ id: thread.id, quote: thread.anchor.quote, status: thread.resolved ? 'resolved' : 'open', comments }).replace(/</g, '\\u003c').replace(/>/g, '\\u003e')}-->`;
+    return `<!--mc:t ${JSON.stringify({ id: thread.id, quote: thread.anchor.quote, status: thread.resolved ? 'resolved' : 'open', ...thread.extra, comments }).replace(/</g, '\\u003c').replace(/>/g, '\\u003e')}-->`;
   });
   return `<!--mc:threads:begin-->${lines.length ? '\n' + lines.join('\n') + '\n' : '\n'}<!--mc:threads:end-->`;
 }
 function newlineOf(text) { return text.includes('\r\n') ? '\r\n' : '\n'; }
 function trimTrailingBreaks(text) { return text.replace(/(?:\r\n|\n|\r)+$/, ''); }
-function encode(text, next) {
-  let base = text;
-  if (legacyRegion) {
-    base = trimTrailingBreaks(text.slice(0, legacyRegion.from)) + text.slice(legacyRegion.to);
-    const inserts = [];
-    for (const thread of next.threads) {
-      if (markerLocation(base, thread.id)) continue;
-      const quote = thread.anchor.quote;
-      const matches = []; for (let at = base.indexOf(quote); at >= 0; at = base.indexOf(quote, at + 1)) matches.push(at);
-      if (matches.length === 1) inserts.push({ from: matches[0], to: matches[0] + quote.length, id: thread.id, quote });
-    }
-    for (const ins of inserts.sort((a, b) => b.from - a.from)) base = base.slice(0, ins.from) + anchorPair(ins.id, ins.quote) + base.slice(ins.to);
-  } else {
-    const begin = base.lastIndexOf(START); if (begin >= 0) { const end = base.indexOf(END, begin); if (end >= 0) base = trimTrailingBreaks(base.slice(0, begin)); }
+// Document text without the trailing collaboration metadata block.
+function stripMetadata(text) { const at = region ?? legacyRegion; return at ? trimTrailingBreaks(text.slice(0, at.from)) : text; }
+// Older Markdown Editor metadata had no inline markers; add them where the quote still locates uniquely.
+function addLegacyMarkers(body, next) {
+  const ranges = [];
+  for (const thread of next.threads) {
+    if (!/^[a-z0-9]{1,12}$/.test(thread.id)) { const old = thread.id; do thread.id = b36Id(); while (body.includes(`mc:a:${thread.id}-->`) || next.threads.some(t => t !== thread && t.id === thread.id)); if (activeId === old) activeId = thread.id; }
+    if (markerLocation(body, thread.id)) continue;
+    try { ranges.push({ id: thread.id, ...anchorRange(body, { text: thread.anchor.quote, from: thread.anchor.from, to: thread.anchor.to }) }); } catch { /* stays unanchored */ }
   }
-  const block = encodeJson(next).split('\n').join(newlineOf(text));
-  const nl = newlineOf(text);
-  return trimTrailingBreaks(base) + nl + nl + block + nl;
+  let last = Infinity;
+  for (const r of ranges.sort((a, b) => b.from - a.from)) { if (r.to > last) continue; body = body.slice(0, r.from) + anchorPair(r.id, body.slice(r.from, r.to)) + body.slice(r.to); last = r.from; }
+  for (const thread of next.threads) { const loc = markerLocation(body, thread.id); if (loc) thread.anchor = { id: thread.id, quote: stripMarkers(loc.quote) }; else thread.anchor.id = thread.anchor.id ?? null; }
+  return body;
+}
+function compose(body, next) {
+  const nl = newlineOf(snapshot.text);
+  if (!next.threads.length) return region || legacyRegion ? trimTrailingBreaks(body) + nl : body;
+  return trimTrailingBreaks(body) + nl + nl + encodeJson(next).split('\n').join(nl) + nl;
 }
 function render() {
   const focused = document.activeElement;
@@ -113,7 +213,7 @@ function render() {
     const card = element('article', undefined, `card${thread.id === activeId ? ' active' : ''}`); card.dataset.threadId = thread.id; card.tabIndex = 0;
     card.addEventListener('click', event => { if (!event.target.closest('button,textarea,input,select') && !window.getSelection()?.toString() && activeId !== thread.id) selectThread(thread.id, !thread.resolved); });
     const heading = element('div', undefined, 'card-head'); heading.append(element('span', 'Y', 'avatar'));
-    const person = element('div', undefined, 'person'); person.append(element('strong', thread.messages[0]?.author || 'You'), element('h2', thread.resolved ? 'Resolved comment' : 'Open comment'));
+    const person = element('div', undefined, 'person'); person.append(element('strong', thread.messages.find(m => !m.deleted)?.author || 'You'), element('h2', thread.resolved ? 'Resolved comment' : 'Open comment'));
     const toggle = element('button', thread.resolved ? 'Reopen' : '✓'); toggle.type = 'button'; toggle.setAttribute('aria-label', thread.resolved ? 'Reopen' : 'Resolve'); toggle.title = thread.resolved ? 'Reopen comment' : 'Resolve comment';
     toggle.addEventListener('click', () => {
       thread.resolved = !thread.resolved;
@@ -126,27 +226,33 @@ function render() {
       if (deletingThreadId !== thread.id) { deletingThreadId = thread.id; render(); return; }
       void change(next => { next.threads = next.threads.filter(t => t.id !== thread.id); }, text => removeAnchorPair(text, thread.id)).then(changed => { if (changed) deletingThreadId = null; });
     }); heading.append(person, toggle, deleteThread); card.append(heading);
-    const anchor = element('button', undefined, 'anchor'); anchor.type = 'button'; anchor.setAttribute('aria-label', 'Go to quoted text'); anchor.append(element('blockquote', thread.anchor.quote)); anchor.addEventListener('click', () => selectThread(thread.id, !thread.resolved)); card.append(anchor);
+    const anchor = element('button', undefined, 'anchor'); anchor.type = 'button'; anchor.setAttribute('aria-label', 'Go to quoted text'); anchor.append(element('blockquote', displayText(thread.anchor.quote) || thread.anchor.quote)); anchor.addEventListener('click', () => selectThread(thread.id, !thread.resolved)); card.append(anchor);
     if (quoteLocation(thread.anchor) === null) card.append(element('small', 'Source location unavailable. This thread retains the original quoted text.'));
-    for (let i = 0; i < thread.messages.length; i++) {
-      const message = thread.messages[i], body = element('div', undefined, 'message'), key = `${thread.id}:${i}`;
+    const shown = thread.messages.filter(m => !m.deleted);
+    for (let i = 0; i < shown.length; i++) {
+      const message = shown[i], body = element('div', undefined, 'message'), key = `${thread.id}:${message.id}`;
       if (i) body.append(element('strong', message.author || 'You'));
       if (editDrafts.has(key)) {
         const form = element('form', undefined, 'message-edit'), input = element('textarea'); input.required = true; input.maxLength = 10000; input.setAttribute('aria-label', 'Edit comment'); input.value = editDrafts.get(key); input.addEventListener('input', () => editDrafts.set(key, input.value));
         const actions = element('div', undefined, 'actions'), cancel = element('button', 'Cancel'), save = element('button', 'Save', 'primary'); cancel.type = 'button'; save.type = 'submit'; cancel.addEventListener('click', () => { editDrafts.delete(key); render(); }); actions.append(cancel, save); form.append(input, actions);
         form.addEventListener('submit', event => { event.preventDefault(); const text = input.value.trim(); if (!text) return;
-          message.text = text; message.editedAt = new Date().toISOString(); editDrafts.delete(key); render();
-          void change(next => { const live = next.threads.find(t => t.id === thread.id); live.messages[i].text = text; live.messages[i].editedAt = message.editedAt; }).then(changed => { if (!changed) void load().catch(showError); }); }); body.append(form);
+          const editedAt = new Date().toISOString(); message.text = text; message.editedAt = editedAt; editDrafts.delete(key); render();
+          void change(next => { const live = next.threads.find(t => t.id === thread.id)?.messages.find(m => m.id === message.id); if (!live) throw new Error('This comment no longer exists.'); live.text = text; live.editedAt = editedAt; }).then(changed => { if (!changed) void load().catch(showError); }); }); body.append(form);
       } else {
         body.append(element('p', message.text, 'message-text')); if (message.editedAt) body.append(element('small', `Edited ${new Date(message.editedAt).toLocaleString()}`));
         const tools = element('div', undefined, 'message-tools'), edit = element('button', 'Edit'), remove = element('button', 'Delete'); edit.type = remove.type = 'button'; edit.setAttribute('aria-label', `Edit comment ${i + 1}`); remove.setAttribute('aria-label', `Delete comment ${i + 1}`);
         edit.addEventListener('click', () => { editDrafts.set(key, message.text); render(); document.querySelector('form.message-edit textarea')?.focus(); });
         remove.addEventListener('click', () => {
-          const last = thread.messages.length === 1;
-          thread.messages.splice(i, 1); if (last) data.threads = data.threads.filter(t => t.id !== thread.id);
-          if (last && activeId === thread.id) activeId = null;
+          const last = shown.length === 1;
+          if (last) { data.threads = data.threads.filter(t => t.id !== thread.id); if (activeId === thread.id) activeId = null; } else message.deleted = true;
           render();
-          void change(next => { const live = next.threads.find(t => t.id === thread.id); if (live) live.messages.splice(i, 1); if (!live?.messages.length) next.threads = next.threads.filter(t => t.id !== thread.id); }, text => last ? removeAnchorPair(text, thread.id) : text);
+          void change(next => {
+            const live = next.threads.find(t => t.id === thread.id); if (!live) return;
+            const target = live.messages.find(m => m.id === message.id); if (!target) return;
+            // Keep a tombstone when a reply points at this comment, as Markdown Collab does.
+            if (live.messages.some(m => m.extra?.parent === target.id)) { target.deleted = true; target.text = ''; } else live.messages.splice(live.messages.indexOf(target), 1);
+            if (!live.messages.some(m => !m.deleted)) next.threads = next.threads.filter(t => t.id !== thread.id);
+          }, body => last ? removeAnchorPair(body, thread.id) : body).then(changed => { if (!changed) void load().catch(showError); });
         }); tools.append(edit, remove); body.append(tools);
       }
       const time = element('small', new Date(message.createdAt).toLocaleString()); time.title = message.createdAt; body.append(time); card.append(body);
@@ -154,7 +260,7 @@ function render() {
     if (thread.id === activeId && !thread.resolved) {
       const form = element('form', undefined, 'reply'), label = element('label', 'Reply'), input = element('textarea'); input.required = true; input.maxLength = 10000; input.placeholder = 'Reply…'; input.setAttribute('aria-label', 'Reply'); input.value = replyDrafts.get(thread.id) ?? ''; input.addEventListener('input', () => replyDrafts.set(thread.id, input.value)); label.append(input);
       const actions = element('div', undefined, 'actions'), submit = element('button', 'Add reply', 'primary'); submit.type = 'submit'; actions.append(submit); form.append(label, actions);
-      form.addEventListener('submit', event => { event.preventDefault(); const text = input.value.trim(); if (text) void change(next => { next.threads.find(t => t.id === thread.id).messages.push({ text, author: 'You', createdAt: new Date().toISOString() }); }).then(changed => { if (changed) replyDrafts.delete(thread.id); }); }); card.append(form);
+      form.addEventListener('submit', event => { event.preventDefault(); const text = input.value.trim(); if (text) void change(next => { const live = next.threads.find(t => t.id === thread.id); const n = Math.max(0, ...live.messages.map(m => Number(/^c(\d+)$/.exec(m.id)?.[1] ?? 0))) + 1; live.messages.push({ id: `c${n}`, text, author: 'You', createdAt: new Date().toISOString(), deleted: false, extra: {} }); }).then(changed => { if (changed) replyDrafts.delete(thread.id); }); }); card.append(form);
     } else if (!thread.resolved) { const reply = element('button', 'Reply…'); reply.type = 'button'; reply.addEventListener('click', () => { selectThread(thread.id); document.querySelector('article.active textarea')?.focus(); }); card.append(reply); }
     $('threads').append(card);
   }
@@ -175,33 +281,26 @@ async function change(mutator, textMutator) {
   writing = true; showError(null); clearTimeout(refreshTimer); ++loadSequence; document.querySelectorAll('button').forEach(button => button.disabled = true);
   try {
     const next = structuredClone(data); mutator(next);
-    let nextText = encode(snapshot.text, next);
-    if (textMutator) nextText = encode(textMutator(snapshot.text, next), next);
+    let body = stripMetadata(snapshot.text);
+    if (textMutator) body = textMutator(body, next);
+    if (legacyRegion) body = addLegacyMarkers(body, next);
+    const nextText = compose(body, next);
     await api.documents.applyEdits(snapshot.revision, [{ from: 0, to: snapshot.text.length, insert: nextText }]);
     selection = null; $('comment').value = ''; await load(); return true;
   } catch (error) { showError(error); return false; }
   finally { writing = false; document.querySelectorAll('button').forEach(button => button.disabled = false); }
 }
 $('comment-form').addEventListener('submit', event => {
-  event.preventDefault(); const message = $('comment').value.trim(); if (!selection?.text || !message) return;
-  const id = b36Id(); const quote = selection.text;
+  event.preventDefault(); const message = $('comment').value.trim(); if (!selection?.text || !message || writing || !snapshot) return;
+  if (selection.path !== snapshot.path) { showError('Selection belongs to another document. Select text again.'); return; }
+  let range;
+  try { range = anchorRange(stripMetadata(snapshot.text), selection); } catch (error) { showError(error.message); return; }
+  let id; do id = b36Id(); while (snapshot.text.includes(`mc:a:${id}-->`) || data.threads.some(t => t.id === id));
   void change(next => {
-    if (selection.path !== snapshot.path) throw new Error('Selection belongs to another document. Select text again.');
-    const body = snapshot.text.slice(0, region?.from ?? snapshot.text.length);
-    const from = quoteLocation({ quote, from: selection.from, to: selection.to });
+    const quote = stripMarkers(stripMetadata(snapshot.text).slice(range.from, range.to));
     activeId = id; $('filter').value = 'open';
-    next.threads.push({ id, resolved: false, anchor: { id, quote, from, to: from === null ? null : from + quote.length, prefix: '', suffix: '' }, messages: [{ text: message, author: 'You', createdAt: new Date().toISOString() }] });
-  }, text => {
-    let base = text;
-    if (legacyRegion) base = trimTrailingBreaks(base.slice(0, legacyRegion.from)) + base.slice(legacyRegion.to);
-    else if (region) base = trimTrailingBreaks(base.slice(0, region.from)) + base.slice(region.to);
-    const body = base;
-    let from = null;
-    if (Number.isInteger(selection.from) && body.slice(selection.from, selection.to) === quote) from = selection.from;
-    else { const matches = []; for (let at = body.indexOf(quote); at >= 0; at = body.indexOf(quote, at + 1)) matches.push(at); if (matches.length === 1) from = matches[0]; }
-    if (from === null) throw new Error('The selected text could not be anchored uniquely.');
-    return base.slice(0, from) + anchorPair(id, quote) + base.slice(from + quote.length);
-  });
+    next.threads.push({ id, resolved: false, anchor: { id, quote }, extra: {}, messages: [{ id: 'c1', text: message, author: 'You', createdAt: new Date().toISOString(), deleted: false, extra: {} }] });
+  }, body => body.slice(0, range.from) + anchorPair(id, body.slice(range.from, range.to)) + body.slice(range.to));
 });
 $('cancel-comment').addEventListener('click', () => { selection = null; $('comment').value = ''; render(); });
 $('filter').addEventListener('change', render); $('show-resolved').addEventListener('click', () => { $('filter').value = 'resolved'; $('notice').hidden = true; render(); });
