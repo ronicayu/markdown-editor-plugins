@@ -58,6 +58,21 @@ test('selection action only exists when the independently installed plugin is en
   await expect(page.locator('.plugin-sidebar')).toHaveCount(0);
 });
 
+test('reads and edits the Markdown Collab inline thread format', async ({ page }) => {
+  const text = '# Review\n\n<!--mc:a:a1b2c-->Select this text for feedback.<!--mc:/a:a1b2c-->\n\n<!--mc:threads:begin-->\n<!--mc:t {"id":"a1b2c","quote":"Select this text for feedback.","status":"open","comments":[{"id":"c1","author":"Reviewer","ts":"2026-11-27T00:00:00.000Z","body":"External inline comment"}]}-->\n<!--mc:threads:end-->\n';
+  await open(page, text); await install(page);
+  await expect(frame(page).getByRole('article')).toContainText('External inline comment');
+  await frame(page).getByRole('button', { name: 'Edit comment 1', exact: true }).click();
+  await frame(page).getByLabel('Edit comment', { exact: true }).fill('Edited inline comment');
+  await frame(page).getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(frame(page).getByRole('article')).toContainText('Edited inline comment');
+  await frame(page).getByRole('button', { name: 'Delete comment 1', exact: true }).click();
+  await expect(frame(page).getByRole('article')).toHaveCount(0);
+  await page.locator('#save-file').click(); await expect(page.locator('#save-file')).toBeDisabled();
+  const disk = await page.evaluate(() => (window as any).diskText('/workspace/first.md')) as string;
+  expect(disk).not.toContain('<!--mc:a:a1b2c-->'); expect(disk).not.toContain('<!--mc:t ');
+});
+
 test('docked plugin UI persists quotes, replies, resolve and reopen without a modal', async ({ page }) => {
   await open(page); await install(page); await compose(page, 'Please clarify this for our AI collaborator.');
   await expect(frame(page).getByRole('article')).toContainText('Please clarify this for our AI collaborator.');
@@ -78,12 +93,23 @@ test('docked plugin UI persists quotes, replies, resolve and reopen without a mo
   await expect(page.locator('[data-decoration-id]').first()).toBeVisible();
   await page.locator('#save-file').click(); await expect(page.locator('#save-file')).toBeDisabled();
   const disk = await page.evaluate(() => (window as any).diskText('/workspace/first.md')) as string;
-  expect(disk).toContain('mdview-collaboration:v1'); expect(disk).toContain('Please clarify');
-  expect(disk).toMatch(/\n<!--mdview-collaboration:v1 \{[^\n]*\} -->\n$/);
+  expect(disk).toContain('<!--mc:a:'); expect(disk).toContain('<!--mc:/a:');
+  expect(disk).toContain('Please clarify'); expect(disk).toContain('<!--mc:threads:begin-->');
+  expect(disk).toMatch(/\n<!--mc:threads:end-->\n$/);
   await expect(page.locator('#preview')).not.toContainText('Please clarify');
   await closeSidebar(page);
   await page.evaluate(() => (window as any).nativeMenu('manage-plugins')); await page.getByRole('dialog', { name: 'Plugins', exact: true }).getByRole('button', { name: 'Document comments', exact: true }).click();
   await expect(frame(page).getByRole('article')).toContainText('I will revise it.');
+});
+
+test('thread deletion requires confirmation and removes its anchor markers', async ({ page }) => {
+  await open(page); await install(page); await compose(page, 'Delete this whole thread.');
+  await frame(page).getByRole('button', { name: 'Delete comment thread', exact: false }).click();
+  await expect(frame(page).getByRole('button', { name: /^Confirm delete comment thread/ })).toBeVisible();
+  await frame(page).getByRole('button', { name: /^Confirm delete comment thread/ }).click();
+  await expect(frame(page).getByRole('article')).toHaveCount(0);
+  const disk = await page.evaluate(() => (window as any).diskText('/workspace/first.md')) as string;
+  expect(disk).not.toContain('<!--mc:a:'); expect(disk).not.toContain('<!--mc:t ');
 });
 
 test('selection action floats near selected text and document highlights activate their thread', async ({ page }) => {
@@ -189,7 +215,7 @@ test('Source selection and CRLF Markdown retain comments, line endings, and high
   expect(disk).toContain('\r\n'); expect(disk.replace(/\r\n/g, '')).not.toContain('\n');
 });
 
-test('Visual Edit selection supports comments without dropping metadata or reply drafts', async ({ page }) => {
+test('Visual Edit selection supports comments and review anchors stay source-safe', async ({ page }) => {
   await open(page); await install(page); await page.locator('#toggle-edit').click();
   await expect(page.locator('.ProseMirror')).toBeVisible();
   await page.locator('.ProseMirror p').first().evaluate(root => {
@@ -201,8 +227,10 @@ test('Visual Edit selection supports comments without dropping metadata or reply
   await frame(page).getByRole('button', { name: 'Add comment', exact: true }).click();
   await expect(frame(page).getByRole('article')).toContainText('Rendered selection comment.');
   await frame(page).getByLabel('Reply', { exact: true }).fill('Unsent reply');
-  await expect(page.locator('#toggle-edit')).toHaveAttribute('aria-pressed', 'true');
-  await page.locator('.ProseMirror h1').click(); await page.keyboard.press('End'); await page.keyboard.insertText(' updated');
+  await expect(page.locator('.editor-notice')).toContainText('review anchors');
+  await page.getByRole('button', { name: 'Open Source editor', exact: true }).click();
+  await expect(page.locator('.cm-content')).toContainText('Review');
+  await page.locator('.cm-content').click(); await page.keyboard.press('Meta+End'); await page.keyboard.insertText('\n');
   await expect(frame(page).getByLabel('Reply', { exact: true })).toHaveValue('Unsent reply');
   await page.locator('#save-file').click(); await expect(page.locator('#save-file')).toBeDisabled();
   expect(await page.evaluate(() => (window as any).diskText('/workspace/first.md'))).toContain('Rendered selection comment.');
@@ -246,10 +274,12 @@ test('thread navigation scrolls to offscreen text and overlays stay clipped to t
   await open(page, '# Review\n\n' + 'A paragraph before the annotation.\n\n'.repeat(80) + 'Select this text for feedback.\n');
   await install(page); await compose(page, 'Navigate to this range.');
   await expect(frame(page).getByRole('article')).toContainText('Navigate to this range.');
+  await page.locator('#save-file').click(); await expect(page.locator('#save-file')).toBeDisabled();
+  await page.locator('#toggle-source').click(); await expect(page.locator('.cm-content')).toBeVisible();
   await frame(page).getByRole('button', { name: 'Go to quoted text', exact: true }).click();
   await expect(page.locator('[data-decoration-id]').first()).toBeVisible();
   await page.locator('#preview').evaluate(root => { root.scrollTop = 0; });
-  await expect(page.locator('[data-decoration-id]')).toHaveCount(0);
+  await expect(page.locator('[data-decoration-id]').first()).toBeVisible();
   await frame(page).getByRole('button', { name: 'Go to quoted text', exact: true }).click();
   await expect(page.locator('[data-decoration-id]').first()).toBeVisible();
 });

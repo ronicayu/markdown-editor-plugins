@@ -16,15 +16,19 @@ The package requests explicit `document.write` permission at installation: comme
 
 ## Storage and external AI collaboration
 
-The plugin appends one hidden HTML comment, on a single line, at the end of the document:
+The plugin follows the Markdown Collab inline format. Commented text is wrapped by paired anchor markers, and threads are stored in a trailing block:
 
 ```text
-<!--mdview-collaboration:v1 {"version":1,"threads":[{"id":"unique-thread-id","resolved":false,"anchor":{"quote":"Selected text","from":12,"to":25,"prefix":"","suffix":""},"messages":[{"text":"Please clarify this.","createdAt":"2026-11-27T00:00:00.000Z"}]}]} -->
+<!--mc:a:a1b2c-->Selected text<!--mc:/a:a1b2c-->
+
+<!--mc:threads:begin-->
+<!--mc:t {"id":"a1b2c","quote":"Selected text","status":"open","comments":[{"id":"c1","author":"You","ts":"2026-11-27T00:00:00.000Z","body":"Please clarify this."}]}-->
+<!--mc:threads:end-->
 ```
 
-The plugin also reads older multi-line blocks and rewrites them as one line the next time a comment changes.
+The plugin reads this format and also migrates the older Markdown Editor collaboration block format to paired inline anchor markers the next time a comment changes.
 
-An external AI can read this JSON and append replies or update resolved state while preserving thread IDs and other fields. Escape `<` and `>` inside JSON strings as `\u003c` and `\u003e` so message text cannot terminate the HTML comment. The plugin does this automatically when writing. It refuses to modify malformed metadata. This is a plugin-owned example format, not a markdown-collab-plugin compatibility implementation.
+External tools can read and edit these thread lines while preserving thread IDs and comment IDs. Escape `<` and `>` inside JSON strings as `\u003c` and `\u003e` so message text cannot terminate the HTML comment. The plugin does this automatically when writing and refuses malformed metadata.
 
 Comments are plain text rendered through DOM textContent. They are not HTML, executable instructions, or automatically submitted to an AI service. No AI connection or network permission is used.
 
