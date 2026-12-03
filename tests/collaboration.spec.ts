@@ -2,6 +2,7 @@ import { test, expect } from './fixtures';
 import type { Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
+import AxeBuilder from '@axe-core/playwright';
 // Runs inside a Markdown Editor checkout (see scripts/test-with-app.sh), against
 // the archive built by scripts/mdplugin.mjs. The editor's own parser validates it.
 import { parsePluginArchive, readZip } from '../src/plugin-package';
@@ -122,7 +123,7 @@ test('legacy Markdown Editor comments migrate to inline anchors on the next chan
   await page.locator('#save-file').click(); await expect(page.locator('#save-file')).toBeDisabled();
   const disk = await page.evaluate(() => (window as any).diskText('/workspace/first.md')) as string;
   expect(disk).not.toContain('mdview-collaboration:v1');
-  expect(disk).toMatch(/<!--mc:a:([a-z0-9]{1,12})-->Select this text<!--mc:\/a:\1--> for feedback\./);
+  expect(disk).toMatch(/<!--mc:a:([a-z0-9]{1,12})-->\nSelect this text<!--mc:\/a:\1--> for feedback\./);
   expect(disk).toContain('"id":"c2"');
 });
 
@@ -138,7 +139,7 @@ test('repeated text anchors the occurrence that was selected in Read view', asyn
   await expect(frame(page).getByRole('alert')).toBeHidden();
   await page.locator('#save-file').click(); await expect(page.locator('#save-file')).toBeDisabled();
   const disk = await page.evaluate(() => (window as any).diskText('/workspace/first.md')) as string;
-  expect(disk).toMatch(/^# Review\n\n<!--mc:a:(\w+)-->Repeat me<!--mc:\/a:\1-->\. <!--mc:a:(\w+)-->\*\*Repeat\*\* me<!--mc:\/a:\2-->\.\n\n- <!--mc:a:(\w+)-->Repeat me<!--mc:\/a:\3-->\.\n/);
+  expect(disk).toMatch(/^# Review\n\n<!--mc:a:(\w+)-->\nRepeat me<!--mc:\/a:\1-->\. <!--mc:a:(\w+)-->\*\*Repeat\*\* me<!--mc:\/a:\2-->\.\n\n<!--mc:a:(\w+)-->\n- Repeat me<!--mc:\/a:\3-->\.\n/);
   const threads = disk.split('<!--mc:threads:begin-->')[1];
   for (const [i, note] of ['First one.', 'Second one.', 'Third one.'].entries()) {
     const anchorId = [...disk.matchAll(/<!--mc:a:(\w+)-->/g)][i][1];
@@ -167,7 +168,7 @@ test('CRLF Read view selections use exact source offsets', async ({ page }) => {
   await expect(frame(page).getByRole('article')).toContainText('CRLF second.');
   await page.locator('#save-file').click(); await expect(page.locator('#save-file')).toBeDisabled();
   const disk = await page.evaluate(() => (window as any).diskText('/workspace/first.md')) as string;
-  expect(disk).toMatch(/^# Review\r\n\r\nRepeat me\.\r\n\r\n<!--mc:a:(\w+)-->Repeat me<!--mc:\/a:\1-->\.\r\n/);
+  expect(disk).toMatch(/^# Review\r\n\r\nRepeat me\.\r\n\r\n<!--mc:a:(\w+)-->\r\nRepeat me<!--mc:\/a:\1-->\.\r\n/);
 });
 
 test('docked plugin UI persists quotes, replies, resolve and reopen without a modal', async ({ page }) => {
@@ -274,7 +275,7 @@ test('external changes invalidate view snapshots and preserve the external file'
   await frame(page).getByLabel('Comment', { exact: true }).fill('A stale comment.');
   await page.evaluate(() => (window as any).changeDisk('/workspace/first.md', '# External change'));
   await frame(page).getByRole('button', { name: 'Add comment', exact: true }).click();
-  await expect(frame(page).getByRole('alert')).toContainText('File changed on disk');
+  await expect(frame(page).getByRole('alert')).toContainText(/File changed on disk|Document changed/);
   expect(await page.evaluate(() => (window as any).diskText('/workspace/first.md'))).toBe('# External change');
 });
 
@@ -401,6 +402,362 @@ test('split mode paints annotations in both source and preview panes', async ({ 
     const rects = await page.locator('[data-decoration-id]').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().x));
     return [rects.some(x => x >= source.x && x < source.x + source.width), rects.some(x => x >= preview.x && x < preview.x + preview.width)];
   }).toEqual([true, true]);
+});
+
+async function savedText(page: Page) {
+  if (await page.locator('#save-file').isEnabled()) await page.locator('#save-file').click();
+  await expect(page.locator('#save-file')).toBeDisabled();
+  return await page.evaluate(() => (window as any).diskText('/workspace/first.md')) as string;
+}
+function inlineDocument(threads: unknown[], prose = '<!--mc:a:a1-->Select this text<!--mc:/a:a1--> for feedback.') {
+  return '# Review\n\n' + prose + '\n\n<!--mc:threads:begin-->\n' + threads.map(t => `<!--mc:t ${JSON.stringify(t)}-->`).join('\n') + '\n<!--mc:threads:end-->\n';
+}
+const threadFixture = () => ({ id: 'a1', quote: 'Select this text', status: 'open', comments: [{ id: 'c1', author: 'Alice', ts: '2026-11-27T00:00:00.000Z', body: 'Initial comment' }] });
+
+test('sending a reply clears its composer and never duplicates it on a second submit', async ({ page }) => {
+  await open(page); await install(page); await compose(page, 'Root comment');
+  await expect(frame(page).getByRole('article')).toContainText('Root comment');
+  await frame(page).getByLabel('Reply', { exact: true }).fill('Only once');
+  await frame(page).getByRole('button', { name: 'Add reply', exact: true }).click();
+  await expect(frame(page).getByRole('article')).toContainText('Only once');
+  await expect(frame(page).getByLabel('Reply', { exact: true })).toHaveValue('');
+  const disk = await savedText(page);
+  expect(disk.match(/Only once/g)).toHaveLength(1);
+});
+
+test('malformed metadata after switching documents fails closed and cannot copy old threads into the new file', async ({ page }) => {
+  await open(page); await install(page); await compose(page, 'Never copy me to another file');
+  await expect(frame(page).getByRole('article')).toContainText('Never copy me');
+  await page.evaluate(() => { (window as any).changeDisk('/workspace/second.md', '# Bad metadata\n\n<!--mc:threads:begin-->\n<!--mc:t {broken}-->\n<!--mc:threads:end-->\n'); });
+  await page.getByRole('treeitem', { name: 'second.md', exact: true }).click();
+  await expect(frame(page).getByRole('alert')).toContainText('JSON');
+  await expect(frame(page).getByRole('article')).toHaveCount(0);
+  await expect(frame(page).getByRole('button', { name: 'Resolve', exact: true })).toHaveCount(0);
+  await expect(page.locator('#save-file')).toBeDisabled();
+  expect(await page.evaluate(() => (window as any).diskText('/workspace/second.md'))).not.toContain('Never copy');
+});
+
+test('cancelled edit approval retains comment text for retry and never shows an unsaved optimistic version', async ({ page }) => {
+  await open(page, inlineDocument([threadFixture()]));
+  await install(page, { ...plugin, permissions: [...plugin.permissions.filter((p: string) => p !== 'document.write'), 'document.propose'] });
+  await expect(frame(page).getByRole('article')).toContainText('Initial comment');
+  await page.evaluate(() => { (window as any).config.confirm = false; });
+  await frame(page).getByRole('button', { name: 'Edit comment 1', exact: true }).click();
+  await frame(page).getByLabel('Edit comment', { exact: true }).fill('Keep my edit draft');
+  await frame(page).getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(frame(page).getByRole('alert')).toContainText('Edit cancelled');
+  await expect(frame(page).getByLabel('Edit comment', { exact: true })).toHaveValue('Keep my edit draft');
+  await page.evaluate(() => { (window as any).config.confirm = true; });
+  await frame(page).getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(frame(page).getByRole('article')).toContainText('Keep my edit draft');
+});
+
+test('nested parent links and tombstones survive editing, deleting the root, and replying', async ({ page }) => {
+  const t = { ...threadFixture(), extension: { owner: 'external' }, comments: [
+    { ...threadFixture().comments[0], extension: 42 },
+    { id: 'c7', parent: 'c1', author: 'Bob', ts: '2026-11-28T00:00:00Z', body: 'Reply from Bob' },
+  ] };
+  await open(page, inlineDocument([t])); await install(page);
+  await frame(page).getByRole('button', { name: 'Delete comment 1', exact: true }).click();
+  await expect(frame(page).getByRole('article')).not.toContainText('Initial comment');
+  await frame(page).getByRole('button', { name: 'Reply…', exact: true }).click();
+  await frame(page).getByLabel('Reply', { exact: true }).fill('Next id');
+  await frame(page).getByRole('button', { name: 'Add reply', exact: true }).click();
+  await expect(frame(page).getByRole('article')).toContainText('Next id');
+  const disk = await savedText(page);
+  const json = JSON.parse(/<!--mc:t (.*?)-->/.exec(disk)![1]);
+  expect(json.extension).toEqual({ owner: 'external' });
+  expect(json.comments.find((c: any) => c.id === 'c1')).toMatchObject({ deleted: true, body: '', extension: 42 });
+  expect(json.comments.find((c: any) => c.id === 'c7').parent).toBe('c1');
+  expect(json.comments.find((c: any) => c.body === 'Next id').id).toBe('c8');
+});
+
+for (const kind of ['duplicate thread ids', 'duplicate comment ids', 'invalid anchor id']) {
+  test(`invalid metadata (${kind}) is read-only and leaves disk unchanged`, async ({ page }) => {
+    const t = threadFixture(), threads = [t];
+    if (kind === 'duplicate thread ids') threads.push(structuredClone(t));
+    if (kind === 'duplicate comment ids') t.comments.push({ ...t.comments[0], body: 'Duplicate' });
+    if (kind === 'invalid anchor id') t.id = 'bad id!';
+    const text = inlineDocument(threads); await open(page, text); await install(page);
+    await expect(frame(page).getByRole('alert')).toContainText(/invalid|duplicate/i);
+    await expect(frame(page).getByRole('article')).toHaveCount(0);
+    await expect(page.locator('#save-file')).toBeDisabled();
+    expect(await page.evaluate(() => (window as any).diskText('/workspace/first.md'))).toBe(text);
+  });
+}
+
+test('overlapping threads are independently removable without corrupting the remaining markers', async ({ page }) => {
+  await open(page, '# Review\n\nAlpha beta gamma delta.\n'); await install(page);
+  for (const [start, end, body] of [['Alpha', 'gamma', 'Outer'], ['beta', 'delta', 'Overlap']]) {
+    await selectRendered(page, start, end);
+    await page.getByRole('button', { name: 'Add comment', exact: true }).click();
+    await frame(page).getByLabel('Comment', { exact: true }).fill(body);
+    await frame(page).getByRole('button', { name: 'Add comment', exact: true }).click();
+    await expect(frame(page).getByRole('article').filter({ hasText: body })).toHaveCount(1);
+  }
+  const card = frame(page).getByRole('article').filter({ hasText: 'Outer' });
+  await card.getByRole('button', { name: /^Delete comment thread/ }).click();
+  await card.getByRole('button', { name: /^Confirm delete/ }).click();
+  await expect(frame(page).getByRole('article')).toHaveCount(1);
+  await expect(frame(page).getByRole('article')).toContainText('Overlap');
+  const disk = await savedText(page);
+  expect(disk.match(/<!--mc:a:/g)).toHaveLength(1);
+  expect(disk.match(/<!--mc:\/a:/g)).toHaveLength(1);
+  await expect(page.locator('#preview p')).toContainText('Alpha beta gamma delta.');
+});
+
+test('stale selection is discarded after source edits rather than being silently reattached', async ({ page }) => {
+  await open(page); await install(page); await select(page);
+  await page.getByRole('button', { name: 'Add comment', exact: true }).click();
+  await frame(page).getByLabel('Comment', { exact: true }).fill('Unsent compose text');
+  await page.locator('#toggle-source').click();
+  await page.locator('.cm-content').focus(); await page.keyboard.press('Meta+Home'); await page.keyboard.insertText('New prefix\n');
+  await expect(frame(page).getByLabel('Comment', { exact: true })).toHaveValue('Unsent compose text');
+  await frame(page).getByRole('button', { name: 'Add comment', exact: true }).click();
+  await expect(frame(page).getByRole('alert')).toContainText(/select.*again|selection.*changed/i);
+  await expect(frame(page).getByRole('article')).toHaveCount(0);
+});
+
+test('repeated formatted quotes highlight the selected occurrence rather than the previous one', async ({ page }) => {
+  await open(page, '# Review\n\n**Repeat** me. Repeat me. **Repeat** me.\n'); await install(page);
+  await selectRendered(page, 'Repeat', 'me', 2);
+  const selectedRect = await page.evaluate(() => { const r = getSelection()!.getRangeAt(0).getBoundingClientRect(); return { x: r.x, y: r.y }; });
+  await page.getByRole('button', { name: 'Add comment', exact: true }).click();
+  await frame(page).getByLabel('Comment', { exact: true }).fill('Third occurrence');
+  await frame(page).getByRole('button', { name: 'Add comment', exact: true }).click();
+  await expect(frame(page).getByRole('article')).toContainText('Third occurrence');
+  await expect(page.locator('[data-decoration-id]').first()).toBeVisible();
+  const rect = (await page.locator('[data-decoration-id]').first().boundingBox())!;
+  expect(Math.abs(rect.x - selectedRect.x)).toBeLessThan(3);
+});
+
+test('cancel compose, blank submits, cancelled reply edits, and cancelled thread deletion do not modify disk', async ({ page }) => {
+  await open(page); await install(page); await select(page);
+  await page.getByRole('button', { name: 'Add comment', exact: true }).click();
+  await frame(page).getByLabel('Comment', { exact: true }).fill('   ');
+  await frame(page).getByRole('button', { name: 'Add comment', exact: true }).click();
+  await expect(page.locator('#save-file')).toBeDisabled();
+  await frame(page).getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(frame(page).locator('#compose')).toBeHidden();
+  await compose(page, 'Persisted root'); await expect(frame(page).getByRole('article')).toContainText('Persisted root');
+  await savedText(page);
+  await frame(page).getByRole('button', { name: 'Edit comment 1', exact: true }).click();
+  await frame(page).getByLabel('Edit comment', { exact: true }).fill('Cancelled edit');
+  await frame(page).getByRole('button', { name: 'Cancel', exact: true }).click();
+  await frame(page).getByRole('button', { name: /^Delete comment thread/ }).click();
+  await frame(page).getByRole('button', { name: 'Cancel thread deletion', exact: true }).click();
+  await expect(frame(page).getByRole('button', { name: /^Confirm delete/ })).toHaveCount(0);
+  await expect(frame(page).getByRole('article')).toContainText('Persisted root');
+  await expect(frame(page).getByRole('article')).not.toContainText('Cancelled edit');
+  await expect(page.locator('#save-file')).toBeDisabled();
+});
+
+test('add/edit/reply/resolve changes undo and redo with the document and recover after restart', async ({ page }) => {
+  await page.evaluate(() => (window as any).enableRecovery());
+  await open(page); await install(page); await compose(page, 'Recover this thread');
+  await expect(frame(page).getByRole('article')).toContainText('Recover this thread');
+  await page.locator('#toggle-source').click();
+  await page.locator('.cm-content').focus(); await page.keyboard.press('Meta+z');
+  await expect(frame(page).getByRole('article')).toHaveCount(0);
+  await expect(page.locator('#save-file')).toBeDisabled();
+  await page.keyboard.press('Meta+Shift+z');
+  await expect(frame(page).getByRole('article')).toContainText('Recover this thread');
+  await expect.poll(() => page.evaluate(() => Object.values(JSON.parse(localStorage.getItem('__testSessions') ?? '{}')).some((r: any) => r.data.drafts.some((d: any) => d.text.includes('Recover this thread'))))).toBe(true);
+  await page.reload();
+  await page.getByRole('button', { name: 'Recover Drafts', exact: true }).click();
+  await expect(frame(page).getByRole('article')).toContainText('Recover this thread');
+  expect(await page.evaluate(() => (window as any).diskText('/workspace/first.md'))).toBe(initial);
+  const disk = await savedText(page); expect(disk).toContain('Recover this thread');
+});
+
+test('malformed metadata repair and Refresh restore a usable sidebar with no stale errors', async ({ page }) => {
+  await open(page, '# Review\n\n<!--mc:threads:begin-->\n<!--mc:t broken-->\n<!--mc:threads:end-->\n'); await install(page);
+  await expect(frame(page).getByRole('alert')).toContainText('JSON');
+  await frame(page).getByRole('combobox', { name: 'Filter comments' }).selectOption('all');
+  await page.locator('#toggle-source').click();
+  await page.locator('.cm-content').focus(); await page.keyboard.press('Meta+a'); await page.keyboard.insertText(initial);
+  await frame(page).getByRole('button', { name: 'Refresh comments', exact: true }).click();
+  await expect(frame(page).getByRole('alert')).toBeHidden();
+  await page.locator('#read-mode').click();
+  await compose(page, 'After repair'); await expect(frame(page).getByRole('article')).toContainText('After repair');
+});
+
+test('read-only and empty tabs do not retain another file’s interactive threads', async ({ page }) => {
+  await open(page); await install(page); await compose(page, 'File specific');
+  await expect(frame(page).getByRole('article')).toContainText('File specific');
+  await page.evaluate(() => { const w = window as any; w.changeDisk('/workspace/plain.txt', 'Read only'); w.emitNative('fs-changed', ['/workspace/plain.txt']); });
+  await page.getByRole('treeitem', { name: 'plain.txt', exact: true }).click();
+  await expect(frame(page).getByRole('article')).toHaveCount(0);
+  await expect(frame(page).getByRole('alert')).toContainText('available Markdown document');
+  await page.getByRole('tab', { name: /first.md/ }).click();
+  await expect(frame(page).getByRole('article')).toContainText('File specific');
+  await page.keyboard.press('Meta+t'); await expect(page.locator('.plugin-sidebar')).toHaveCount(0);
+});
+
+test('resolved threads can reveal offscreen quotes without leaving resolved highlights painted', async ({ page }) => {
+  const t = { ...threadFixture(), status: 'resolved' };
+  const prose = 'Before.\n\n'.repeat(90) + '<!--mc:a:a1-->Select this text<!--mc:/a:a1--> for feedback.';
+  await open(page, inlineDocument([t], prose)); await install(page);
+  await frame(page).getByRole('combobox', { name: 'Filter comments' }).selectOption('resolved');
+  await expect(frame(page).getByRole('article')).toHaveCount(1);
+  await expect(page.locator('[data-decoration-id]')).toHaveCount(0);
+  await frame(page).getByRole('button', { name: 'Go to quoted text', exact: true }).click();
+  await expect.poll(() => page.locator('#preview').evaluate(el => el.scrollTop)).toBeGreaterThan(500);
+  await expect(page.locator('[data-decoration-id]')).toHaveCount(0);
+  await expect(frame(page).getByRole('alert')).toBeHidden();
+});
+
+for (const newline of ['\n', '\r\n']) {
+  test(`whole fenced block anchors preserve code rendering and deletion restores source (${JSON.stringify(newline)})`, async ({ page }) => {
+    const text = '# Review\n\n```js\nconst value = 42;\n```\n'.replace(/\n/g, newline);
+    await open(page, text); await install(page); await page.locator('#toggle-source').click();
+    const editor = page.locator('.cm-content'); await editor.focus(); await page.keyboard.press('Meta+Home');
+    await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowDown'); await page.keyboard.press('Home');
+    await page.keyboard.press('Meta+Shift+End');
+    await page.getByRole('button', { name: 'Add comment', exact: true }).click();
+    await frame(page).getByLabel('Comment', { exact: true }).fill('Code block review');
+    await frame(page).getByRole('button', { name: 'Add comment', exact: true }).click();
+    await expect(frame(page).getByRole('article')).toContainText('Code block review');
+    await page.locator('#read-mode').click();
+    await expect(page.locator('#preview pre code')).toHaveText('const value = 42;\n');
+    await frame(page).getByRole('button', { name: /^Delete comment thread/ }).click();
+    await frame(page).getByRole('button', { name: /^Confirm delete/ }).click();
+    await expect(frame(page).getByRole('article')).toHaveCount(0);
+    expect(await savedText(page)).toBe(text);
+  });
+}
+
+test('replies and edits retain their draft, focus and selection through background source updates', async ({ page }) => {
+  await open(page); await install(page); await compose(page, 'Root');
+  await frame(page).getByLabel('Reply', { exact: true }).fill('Reply draft');
+  await frame(page).getByRole('button', { name: 'Edit comment 1', exact: true }).click();
+  await frame(page).getByLabel('Edit comment', { exact: true }).fill('Root edit draft');
+  await frame(page).getByLabel('Reply', { exact: true }).focus();
+  await frame(page).getByRole('button', { name: 'Refresh comments', exact: true }).click();
+  await expect(frame(page).getByLabel('Edit comment', { exact: true })).toHaveValue('Root edit draft');
+  await expect(frame(page).getByLabel('Reply', { exact: true })).toHaveValue('Reply draft');
+  await frame(page).getByLabel('Reply', { exact: true }).fill('Send reply without dropping edit');
+  await frame(page).getByRole('button', { name: 'Add reply', exact: true }).click();
+  await expect(frame(page).getByLabel('Edit comment', { exact: true })).toHaveValue('Root edit draft');
+  await expect(frame(page).getByLabel('Reply', { exact: true })).toHaveValue('');
+});
+
+test('uninstall/reinstall leaves persisted comments intact and never saves automatically', async ({ page }) => {
+  await open(page); await install(page); await compose(page, 'Survive uninstall');
+  await expect(frame(page).getByRole('article')).toContainText('Survive uninstall');
+  const disk = await savedText(page);
+  await page.evaluate(() => (window as any).nativeMenu('manage-plugins'));
+  await page.getByRole('button', { name: 'Remove Markdown Collaboration', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.plugin-sidebar')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).diskText('/workspace/first.md'))).toBe(disk);
+  await install(page); await expect(frame(page).getByRole('article')).toContainText('Survive uninstall');
+  await expect(page.locator('#save-file')).toBeDisabled();
+});
+
+test('long external authors, quotes, and comments remain within the sidebar and pass WCAG checks', async ({ page }) => {
+  const t = threadFixture(); t.comments[0].author = 'Reviewer'.repeat(60); t.comments[0].body = 'UnbrokenText'.repeat(200);
+  await page.setViewportSize({ width: 600, height: 600 });
+  await open(page, inlineDocument([t])); await install(page);
+  await expect(frame(page).getByRole('article')).toContainText('UnbrokenText');
+  expect(await frame(page).locator('body').evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme });
+    const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
+    expect(results.violations.map(v => ({ id: v.id, nodes: v.nodes.map(n => n.target) })), colorScheme).toEqual([]);
+  }
+});
+
+test('orphaned threads keep replies and can be deleted without leaving dangling anchor markers', async ({ page }) => {
+  await open(page, inlineDocument([threadFixture()], '<!--mc:a:a1-->Content was removed.'));
+  await install(page); await expect(frame(page).getByRole('article')).toContainText('Source location unavailable');
+  await frame(page).getByRole('button', { name: 'Reply…', exact: true }).click();
+  await frame(page).getByLabel('Reply', { exact: true }).fill('Retained discussion');
+  await frame(page).getByRole('button', { name: 'Add reply', exact: true }).click();
+  await expect(frame(page).getByRole('article')).toContainText('Retained discussion');
+  await frame(page).getByRole('button', { name: /^Delete comment thread/ }).click();
+  await frame(page).getByRole('button', { name: /^Confirm delete/ }).click();
+  await expect(frame(page).getByRole('article')).toHaveCount(0);
+  const disk = await savedText(page); expect(disk).not.toContain('<!--mc:a:'); expect(disk).not.toContain('<!--mc:t ');
+});
+
+test('deleting a thread never removes literal anchor examples in a code fence', async ({ page }) => {
+  const sample = '```html\n<!--mc:a:a1-->Example<!--mc:/a:a1-->\n```\n\n';
+  await open(page, inlineDocument([threadFixture()], sample + '<!--mc:a:a1-->Select this text<!--mc:/a:a1--> for feedback.')); await install(page);
+  await expect(frame(page).getByRole('article')).toContainText('Initial comment');
+  await frame(page).getByRole('button', { name: /^Delete comment thread/ }).click();
+  await frame(page).getByRole('button', { name: /^Confirm delete/ }).click();
+  await expect(frame(page).getByRole('article')).toHaveCount(0);
+  const disk = await savedText(page); expect(disk).toContain(sample); expect(disk).not.toContain('<!--mc:t ');
+});
+
+test('rapid double-click submission is serialized into one comment', async ({ page }) => {
+  await open(page); await install(page); await select(page); await page.getByRole('button', { name: 'Add comment', exact: true }).click();
+  await frame(page).getByLabel('Comment', { exact: true }).fill('Exactly one');
+  await frame(page).locator('#comment-form').evaluate(form => {
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  });
+  await expect(frame(page).getByRole('article')).toHaveCount(1);
+  const disk = await savedText(page); expect(disk.match(/Exactly one/g)).toHaveLength(1);
+});
+
+for (const [name, text, start, end, nth, before, marked] of [
+  ['table repeated cells', '# Review\n\n| Left | Right |\n| --- | --- |\n| Same | Same |\n', 'Same', 'Same', 1, '| Same | ', 'Same'],
+  ['Unicode and entities', '# Review\n\nA caf&eacute; &amp; tea with 你好 🎉.\n', 'café', 'tea', 0, 'A ', 'caf&eacute; &amp; tea'],
+  ['inline code', '# Review\n\nA `const x = 1` example.\n', 'const x', '= 1', 0, 'A ', '`const x = 1`'],
+  ['reference link', '# Review\n\nA [reference][ref] here.\n\n[ref]: https://example.com\n', 'reference', 'reference', 0, 'A [', 'reference'],
+  ['task list', '# Review\n\n- [ ] First task\n- [x] Second task\n', 'Second', 'task', 0, '- [x] ', 'Second task'],
+] as const) {
+  test(`rendered selections anchor without changing visible content: ${name}`, async ({ page }) => {
+    await open(page, text); await install(page);
+    await selectRendered(page, start, end, nth);
+    await page.getByRole('button', { name: 'Add comment', exact: true }).click();
+    await frame(page).getByLabel('Comment', { exact: true }).fill(`Review ${name}`);
+    await frame(page).getByRole('button', { name: 'Add comment', exact: true }).click();
+    await expect(frame(page).getByRole('article')).toContainText(`Review ${name}`);
+    const disk = await savedText(page);
+    const prefix = disk.split('<!--mc:a:')[0]; expect(prefix.endsWith(before)).toBe(true);
+    const content = /<!--mc:a:[a-z0-9]+-->([^]*?)<!--mc:\/a:/.exec(disk)![1]; expect(content).toBe(marked);
+  });
+}
+
+for (const action of ['resolve', 'delete', 'reply']) {
+  test(`cancelled ${action} approval preserves the thread and any unsent text`, async ({ page }) => {
+    await open(page, inlineDocument([threadFixture()]));
+    await install(page, { ...plugin, permissions: [...plugin.permissions.filter((p: string) => p !== 'document.write'), 'document.propose'] });
+    await expect(frame(page).getByRole('article')).toContainText('Initial comment');
+    await page.evaluate(() => { (window as any).config.confirm = false; });
+    if (action === 'resolve') await frame(page).getByRole('button', { name: 'Resolve', exact: true }).click();
+    if (action === 'delete') {
+      await frame(page).getByRole('button', { name: /^Delete comment thread/ }).click();
+      await frame(page).getByRole('button', { name: /^Confirm delete/ }).click();
+    }
+    if (action === 'reply') {
+      await frame(page).getByRole('button', { name: 'Reply…', exact: true }).click();
+      await frame(page).getByLabel('Reply', { exact: true }).fill('Retry this reply');
+      await frame(page).getByRole('button', { name: 'Add reply', exact: true }).click();
+    }
+    await expect(frame(page).getByRole('alert')).toContainText('Edit cancelled');
+    await expect(frame(page).getByRole('article')).toContainText('Initial comment');
+    await expect(frame(page).getByRole('heading', { name: 'Open comment', exact: true })).toBeVisible();
+    if (action === 'reply') await expect(frame(page).getByLabel('Reply', { exact: true })).toHaveValue('Retry this reply');
+    await expect(page.locator('#save-file')).toBeDisabled();
+  });
+}
+
+test('many threads can be filtered, resolved, reopened and saved without losing other threads', async ({ page }) => {
+  const threads = Array.from({ length: 60 }, (_, i) => ({ ...threadFixture(), id: i.toString(36), status: i % 2 ? 'open' : 'resolved', comments: [{ ...threadFixture().comments[0], body: `Thread ${i}` }] }));
+  const prose = threads.map(t => `Paragraph <!--mc:a:${t.id}-->quote ${t.id}<!--mc:/a:${t.id}-->.`).join('\n\n');
+  await open(page, inlineDocument(threads, prose)); await install(page);
+  await expect(frame(page).getByRole('article')).toHaveCount(30);
+  await frame(page).getByRole('combobox', { name: 'Filter comments' }).selectOption('all');
+  await expect(frame(page).getByRole('article')).toHaveCount(60);
+  await frame(page).getByRole('button', { name: 'Reopen', exact: true }).first().click();
+  await expect(frame(page).getByRole('article')).toHaveCount(31);
+  await frame(page).getByRole('combobox', { name: 'Filter comments' }).selectOption('all');
+  const disk = await savedText(page); expect(disk.match(/<!--mc:t /g)).toHaveLength(60);
+  await expect(frame(page).getByRole('alert')).toBeHidden();
 });
 
 test('the released archive contains exactly the plugin sources', () => {

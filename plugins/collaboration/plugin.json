@@ -2,7 +2,7 @@
   "apiVersion": 1,
   "id": "example.collaboration",
   "name": "Markdown Collaboration",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "description": "Select text to add, edit, reply to, or delete comments. Resolve threads and keep all collaboration behavior and Markdown metadata in this plugin.",
   "permissions": [
     "document.read",
