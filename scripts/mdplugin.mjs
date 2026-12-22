@@ -12,7 +12,7 @@ import path from 'node:path';
 import { crc32, deflateRawSync } from 'node:zlib';
 
 // Mirrors the editor's API v1 rules (Markdown Editor src/plugin-manifest.ts).
-export const PERMISSIONS = ['document.read', 'document.propose', 'document.write', 'document.selection', 'document.decorate', 'ui.view'];
+export const PERMISSIONS = ['document.read', 'document.propose', 'document.write', 'document.save', 'document.selection', 'document.decorate', 'ui.view'];
 const LIMITS = { entries: 200, entry: 512 * 1024, total: 2 * 1024 * 1024, archive: 2 * 1024 * 1024, resolved: 256 * 1024, code: 100000 };
 const SKIP = new Set(['node_modules', 'dist', '.DS_Store']);
 
@@ -43,6 +43,7 @@ export async function validate(dir) {
   const views = m.views ?? [];
   if (!Array.isArray(views) || views.length > 10) err('views must be an array (max 10).');
   const perms = Array.isArray(m.permissions) ? m.permissions : [];
+  if (perms.includes('document.save') && !perms.includes('document.write')) err('document.save requires document.write permission.');
   const sources = {};
   const source = async (file, where) => {
     if (typeof file !== 'string' || !file) return err(`${where} must name a file.`);
