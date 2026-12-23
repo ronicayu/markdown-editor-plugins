@@ -314,26 +314,61 @@ test('Source selection and CRLF Markdown retain comments, line endings, and high
   expect(disk).toContain('\r\n'); expect(disk.replace(/\r\n/g, '')).not.toContain('\n');
 });
 
-test('Visual Edit selection supports comments and review anchors stay source-safe', async ({ page }) => {
-  await open(page); await install(page); await page.locator('#toggle-edit').click();
-  await expect(page.locator('.ProseMirror')).toBeVisible();
-  await page.locator('.ProseMirror p').first().evaluate(root => {
-    const range = document.createRange(); range.selectNodeContents(root);
-    const selection = window.getSelection()!; selection.removeAllRanges(); selection.addRange(range);
-  });
+test('comments are added, answered and deleted without leaving Visual Edit', async ({ page }) => {
+  const text = '# Review\n\nRepeat me. Repeat me.\n\n* odd   list\n\nLast line.\n';
+  const disk = () => page.evaluate(() => (window as any).diskText('/workspace/first.md')) as Promise<string>;
+  const editor = page.locator('.ProseMirror'), highlight = page.locator('.plugin-decoration-highlights [data-decoration-id]');
+  await open(page, text); await install(page); await page.locator('#toggle-edit').click();
+  await expect(editor).toBeVisible();
+  await editor.evaluate(root => root.setAttribute('data-same-editor', ''));
+  await selectRendered(page, 'Repeat', 'me', 1, '.ProseMirror');
   await page.getByRole('button', { name: 'Add comment', exact: true }).click();
   await frame(page).getByLabel('Comment', { exact: true }).fill('Rendered selection comment.');
   await frame(page).getByRole('button', { name: 'Add comment', exact: true }).click();
   await expect(frame(page).getByRole('article')).toContainText('Rendered selection comment.');
+  await expect(page.locator('#save-file')).toBeDisabled();
+  await expect(page.locator('.editor-notice')).toHaveCount(0);
+  await expect(editor).toHaveAttribute('data-same-editor', '');
+  await expect(editor).not.toContainText('mc:');
+  expect(await disk()).toMatch(/^# Review\n\nRepeat me\. <!--mc:a:(\w+)-->Repeat me<!--mc:\/a:\1-->\.\n\n\* odd   list\n\nLast line\.\n\n<!--mc:threads:begin-->/);
+
+  // The highlight is on the second of two equal passages.
+  await expect(highlight).toHaveCount(1);
+  const second = await editor.locator('p').first().evaluate(root => { const range = document.createRange(); range.setStart(root.firstChild!, 11); range.setEnd(root.firstChild!, 20); const { left, width } = range.getBoundingClientRect(); return { left, width }; });
+  const painted = (await highlight.boundingBox())!;
+  expect(Math.abs(painted.x - second.left)).toBeLessThan(2); expect(Math.abs(painted.width - second.width)).toBeLessThan(2);
+
+  // A click on commented text opens the comment and leaves the caret in the document.
   await frame(page).getByLabel('Reply', { exact: true }).fill('Unsent reply');
-  await expect(page.locator('.editor-notice')).toContainText('review anchors');
-  await page.getByRole('button', { name: 'Open Source editor', exact: true }).click();
-  await expect(page.locator('.cm-content')).toContainText('Review');
-  await page.locator('.cm-content').click(); await page.keyboard.press('Meta+End'); await page.keyboard.press('Enter');
+  await page.mouse.click(painted.x + painted.width / 2, painted.y + painted.height / 2);
+  await page.keyboard.type('X');
+  await expect(editor).toContainText(/Repeat me\. Rep\w*X\w* ?m?e?/);
+  await page.keyboard.press('Meta+z'); await expect(editor).toContainText('Repeat me. Repeat me.');
+
+  await editor.locator('p', { hasText: 'Last line.' }).click(); await page.keyboard.press('Meta+End'); await page.keyboard.type(' More.');
   await expect(frame(page).getByLabel('Reply', { exact: true })).toHaveValue('Unsent reply');
-  // The comment was saved; the line typed after it is the user's own unsaved edit.
   await page.locator('#save-file').click(); await expect(page.locator('#save-file')).toBeDisabled();
-  expect(await page.evaluate(() => (window as any).diskText('/workspace/first.md'))).toContain('Rendered selection comment.');
+  expect(await disk()).toContain('* odd   list\n\nLast line. More.\n\n<!--mc:threads:begin-->');
+  // The highlight returns when the comments view has read the edited text.
+  await expect(highlight).toHaveCount(1);
+  await frame(page).getByRole('button', { name: 'Add reply', exact: true }).click();
+  await expect(frame(page).getByRole('article')).toContainText('Unsent reply');
+  await expect(page.locator('#save-file')).toBeDisabled();
+  expect(await disk()).toContain('Unsent reply');
+
+  // Undo still reaches the text typed before the reply, and does not touch the reply.
+  await editor.focus(); await page.keyboard.press('Meta+z');
+  await expect(editor).not.toContainText('More.');
+  await page.locator('#save-file').click(); await expect(page.locator('#save-file')).toBeDisabled();
+  expect(await disk()).toContain('Unsent reply'); expect(await disk()).toContain('<!--mc:a:');
+
+  await expect(highlight).toHaveCount(1);
+  await frame(page).getByRole('button', { name: /^Delete comment thread/ }).click();
+  await frame(page).getByRole('button', { name: /^Confirm delete comment thread/ }).click();
+  await expect(frame(page).getByRole('article')).toHaveCount(0);
+  await expect(page.locator('#save-file')).toBeDisabled();
+  await expect(editor).toHaveAttribute('data-same-editor', '');
+  expect(await disk()).toBe(text);
 });
 
 test('sidebar, popover and document stay within narrow windows', async ({ page }) => {
