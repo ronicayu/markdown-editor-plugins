@@ -329,7 +329,7 @@ test('Visual Edit selection supports comments and review anchors stay source-saf
   await expect(page.locator('.editor-notice')).toContainText('review anchors');
   await page.getByRole('button', { name: 'Open Source editor', exact: true }).click();
   await expect(page.locator('.cm-content')).toContainText('Review');
-  await page.locator('.cm-content').click(); await page.keyboard.press('Meta+End'); await page.keyboard.insertText('\n');
+  await page.locator('.cm-content').click(); await page.keyboard.press('Meta+End'); await page.keyboard.press('Enter');
   await expect(frame(page).getByLabel('Reply', { exact: true })).toHaveValue('Unsent reply');
   // The comment was saved; the line typed after it is the user's own unsaved edit.
   await page.locator('#save-file').click(); await expect(page.locator('#save-file')).toBeDisabled();

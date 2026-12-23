@@ -299,7 +299,7 @@ function render() {
   const focused = document.activeElement;
   const restore = focused instanceof HTMLTextAreaElement && focused.closest('article') ? { id: focused.closest('article').dataset.threadId, label: focused.getAttribute('aria-label'), key: focused.dataset.key, from: focused.selectionStart, to: focused.selectionEnd } : null;
   const openCount = data.threads.filter(t => !t.resolved).length;
-  $('status').textContent = `${openCount} open · ${data.threads.length - openCount} resolved. Changes are in the document draft; save to keep them.`;
+  $('status').textContent = `${openCount} open · ${data.threads.length - openCount} resolved.`;
   $('compose').hidden = !selection?.text; $('quote').textContent = selection?.text ?? '';
   const filter = $('filter').value; const visible = data.threads.filter(t => filter === 'all' || (filter === 'resolved' ? t.resolved : !t.resolved));
   $('empty').hidden = !!visible.length || !!selection?.text; $('threads').replaceChildren();
