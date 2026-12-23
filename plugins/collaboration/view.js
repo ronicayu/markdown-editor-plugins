@@ -20,11 +20,21 @@ function anchorPair(id, text, before = '', after = '') {
   const blockEnd = blockStart && (after === '' || after.startsWith('\r\n') || after.startsWith('\n'));
   return `<!--mc:a:${id}-->${blockStart ? nl : ''}${text}${blockEnd ? nl : ''}<!--mc:/a:${id}-->`;
 }
+// Text can follow the block: people type at the end of the file. It belongs to the document.
+function metadataRegion(text) {
+  const starts = liveBlockStarts(text, START);
+  if (starts.length > 1) throw new Error('Duplicate collaboration metadata blocks. Resolve them in Source.');
+  if (!starts.length) return null;
+  const end = text.indexOf(END, starts[0] + START.length);
+  if (end < 0) throw new Error('Collaboration metadata is incomplete. Resolve it in Source.');
+  return { from: starts[0], to: end + END.length };
+}
 let markerCache = { text: null, pairs: new Map() };
 function markerLocation(text, id) {
   if (markerCache.text !== text) {
-    const end = liveBlockStarts(text, START)[0] ?? text.length;
-    const body = text.slice(0, end), fences = fencedBlocks(body), ignored = [...fences, ...codeSpans(body, fences), ...indentedBlocks(body, fences)];
+    const at = metadataRegion(text);
+    // Blank the block instead of cutting it, so positions after it stay valid.
+    const body = at ? text.slice(0, at.from) + text.slice(at.from, at.to).replace(/[^\r\n]/g, ' ') + text.slice(at.to) : text, fences = fencedBlocks(body), ignored = [...fences, ...codeSpans(body, fences), ...indentedBlocks(body, fences)];
     const pairs = new Map(), re = /<!--mc:(\/?)a:([a-z0-9]{1,12})-->/g;
     for (let m; (m = re.exec(body));) {
       if (ignored.some(([a, b]) => m.index >= a && m.index < b)) continue;
@@ -198,13 +208,9 @@ function liveBlockStarts(text, marker, wholeLine = true) {
   return starts;
 }
 function decode(text) {
-  const metadataStarts = liveBlockStarts(text, START);
-  if (metadataStarts.length > 1) throw new Error('Duplicate collaboration metadata blocks. Resolve them in Source.');
-  const begin = metadataStarts[0] ?? -1; legacyRegion = null;
-  if (begin >= 0) {
-    const endMarker = text.indexOf(END, begin + START.length); if (endMarker < 0 || text.slice(endMarker + END.length).trim()) throw new Error('Collaboration metadata is incomplete or not at the end of the document. Resolve it in Source.');
-    const regionFrom = begin, regionTo = endMarker + END.length;
-    const inner = text.slice(begin + START.length, endMarker);
+  const found = metadataRegion(text); legacyRegion = null;
+  if (found) {
+    const inner = text.slice(found.from + START.length, found.to - END.length);
     const threads = [];
     for (const line of inner.split(/\r?\n/).map(s => s.trim()).filter(Boolean)) {
       if (!line.startsWith('<!--mc:t ') || !line.endsWith('-->')) throw new Error('Invalid collaboration thread metadata.');
@@ -223,11 +229,11 @@ function decode(text) {
       threads.push({ id, resolved: status === 'resolved', anchor: { id, quote, from: null, to: null }, messages, extra });
     }
     for (const thread of threads) { const loc = markerLocation(text, thread.id); if (loc) { thread.anchor.from = loc.from; thread.anchor.to = loc.to; thread.anchor.quote = stripMarkers(loc.quote); } }
-    region = { from: regionFrom, to: regionTo }; return { data: { version: 1, threads }, region };
+    region = found; return { data: { version: 1, threads }, region };
   }
   const start = liveBlockStarts(text, LEGACY, false).at(-1) ?? -1;
   if (start >= 0) {
-    const end = text.indexOf('-->', start + LEGACY.length); if (end < 0 || text.slice(end + 3).trim()) throw new Error('Legacy collaboration metadata is incomplete or not at the end of the document.');
+    const end = text.indexOf('-->', start + LEGACY.length); if (end < 0) throw new Error('Legacy collaboration metadata is incomplete.');
     let value; try { value = JSON.parse(text.slice(start + LEGACY.length, end)); } catch { throw new Error('Invalid legacy collaboration metadata.'); }
     if (value.version !== 1 || !Array.isArray(value.threads)) throw new Error('Invalid legacy collaboration metadata.');
     legacyRegion = { from: start, to: end + 3 };
@@ -239,7 +245,8 @@ function decode(text) {
 function quoteLocation(anchor) {
   if (!snapshot) return null;
   if (anchor.id) { const loc = markerLocation(snapshot.text, anchor.id); return loc ? loc.from : null; }
-  const body = snapshot.text.slice(0, legacyRegion?.from ?? region?.from ?? snapshot.text.length);
+  const at = legacyRegion ?? region;
+  const body = at ? snapshot.text.slice(0, at.from) + ' '.repeat(at.to - at.from) + snapshot.text.slice(at.to) : snapshot.text;
   if (Number.isInteger(anchor.from) && body.slice(anchor.from, anchor.to) === anchor.quote) return anchor.from;
   const matches = []; for (let at = body.indexOf(anchor.quote); at >= 0; at = body.indexOf(anchor.quote, at + 1)) matches.push(at);
   return matches.length === 1 ? matches[0] : null;
@@ -274,8 +281,17 @@ function encodeJson(next) {
 }
 function newlineOf(text) { return text.includes('\r\n') ? '\r\n' : '\n'; }
 function trimTrailingBreaks(text) { return text.replace(/(?:\r\n|\n|\r)+$/, ''); }
-// Document text without the trailing collaboration metadata block.
-function stripMetadata(text) { const at = region ?? legacyRegion; return at ? trimTrailingBreaks(text.slice(0, at.from)) : text; }
+// Document text around the collaboration metadata block, which moves back to the end with the next write.
+function splitMetadata(text) {
+  const at = region ?? legacyRegion;
+  if (!at) return { body: text, offset: position => position };
+  const before = trimTrailingBreaks(text.slice(0, at.from)), rest = text.slice(at.to);
+  if (!rest.trim()) return { body: before, offset: position => position <= before.length ? position : null };
+  const skipped = /^[ \t]*(?:\r?\n(?:[ \t]*\r?\n)*)?/.exec(rest)[0].length, start = at.to + skipped;
+  const joined = before ? before + newlineOf(text).repeat(2) : '';
+  return { body: joined + text.slice(start), offset: position => position <= before.length ? position : position >= start ? position - start + joined.length : null };
+}
+function stripMetadata(text) { return splitMetadata(text).body; }
 // Older Markdown Editor metadata had no inline markers; add them where the quote still locates uniquely.
 function addLegacyMarkers(body, next) {
   const ranges = [];
@@ -299,7 +315,7 @@ function render() {
   const focused = document.activeElement;
   const restore = focused instanceof HTMLTextAreaElement && focused.closest('article') ? { id: focused.closest('article').dataset.threadId, label: focused.getAttribute('aria-label'), key: focused.dataset.key, from: focused.selectionStart, to: focused.selectionEnd } : null;
   const openCount = data.threads.filter(t => !t.resolved).length;
-  $('status').textContent = `${openCount} open · ${data.threads.length - openCount} resolved. Changes are in the document draft; save to keep them.`;
+  $('status').textContent = `${openCount} open · ${data.threads.length - openCount} resolved.`;
   $('compose').hidden = !selection?.text; $('quote').textContent = selection?.text ?? '';
   const filter = $('filter').value; const visible = data.threads.filter(t => filter === 'all' || (filter === 'resolved' ? t.resolved : !t.resolved));
   $('empty').hidden = !!visible.length || !!selection?.text; $('threads').replaceChildren();
@@ -451,9 +467,10 @@ $('comment-form').addEventListener('submit', async event => {
   } catch (error) { showError(error); return; }
   if (selectionStale) { showError('The document changed after this selection. Select text again before adding the comment.'); return; }
   let range;
-  const body = stripMetadata(snapshot.text);
-  if (Number.isInteger(selection.to) && selection.to > body.length) { showError('Select document text, not collaboration metadata.'); return; }
-  try { range = anchorRange(body, selection); } catch (error) { showError(error.message); return; }
+  const { body, offset } = splitMetadata(snapshot.text), exact = Number.isInteger(selection.from) && Number.isInteger(selection.to);
+  const from = exact ? offset(selection.from) : null, to = exact ? offset(selection.to) : null;
+  if (exact && (from === null || to === null)) { showError('Select document text, not collaboration metadata.'); return; }
+  try { range = anchorRange(body, { ...selection, from, to }); } catch (error) { showError(error.message); return; }
   let id; do id = b36Id(); while (snapshot.text.includes(`mc:a:${id}-->`) || data.threads.some(t => t.id === id));
   void change(next => {
     const quote = stripMarkers(stripMetadata(snapshot.text).slice(range.from, range.to));

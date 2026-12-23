@@ -12,11 +12,11 @@ The review sidebar opens beside an available Markdown document after installatio
 
 The tab-bar **Document comments** button toggles the sidebar. Highlights remain when the sidebar is hidden; clicking one reopens its thread. The sidebar follows document/tab changes and refreshes saved external edits. **Refresh comments** retries after a stale-revision or metadata error. On narrow content panes the sidebar overlays the document and can be dismissed.
 
-The package requests explicit `document.write` permission at installation: comment/reply/resolve actions write undoable changes to the draft without per-edit prompts. It cannot save files. Save the document explicitly to persist changes to disk. A host/plugin configuration using only `document.propose` instead retains per-edit confirmation.
+The package requests explicit `document.write` permission at installation: comment/reply/resolve actions write undoable changes to the draft without per-edit prompts. With `document.save`, each comment action also saves the file at once, but only when the document had no other unsaved changes. If you have unsaved edits, the comment stays in the draft with them until you save (⌘S). Version 0.6.0 needs a Markdown Editor version that supports `document.save`. A host/plugin configuration using only `document.propose` instead retains per-edit confirmation.
 
 ## Storage and external AI collaboration
 
-The plugin follows the Markdown Collab inline format. Commented text is wrapped by paired anchor markers, and threads are stored in a trailing block:
+The plugin follows the Markdown Collab inline format. Commented text is wrapped by paired anchor markers, and threads are stored in a block at the end of the document:
 
 ```text
 <!--mc:a:a1b2c-->Selected text<!--mc:/a:a1b2c-->
@@ -25,6 +25,8 @@ The plugin follows the Markdown Collab inline format. Commented text is wrapped 
 <!--mc:t {"id":"a1b2c","quote":"Selected text","status":"open","comments":[{"id":"c1","author":"You","ts":"2026-11-27T00:00:00.000Z","body":"Please clarify this."}]}-->
 <!--mc:threads:end-->
 ```
+
+Text typed after the block is ordinary document text: comments keep working, and the block moves back to the end with the next comment change.
 
 At Markdown block boundaries, markers can occupy separate lines. This preserves paragraphs, lists, and fenced code blocks. Source selections can include adjacent Markdown syntax to keep those blocks intact.
 
