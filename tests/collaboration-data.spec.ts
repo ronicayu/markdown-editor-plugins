@@ -7,7 +7,7 @@ const source = fs.readFileSync(path.join(process.env.PLUGINS_REPO!, 'plugins/col
 // Exercise the actual plugin's parser/anchoring/serializer, without a second implementation.
 function core() {
   return new Function('api', source.slice(0, source.indexOf('function render()')) + `;
-    return { anchorRange, anchorPair, stripMarkers, displayText,
+    return { splitMetadata, markerLocation, anchorRange, anchorPair, stripMarkers, displayText,
       decode: text => { snapshot = { text }; return decode(text).data; },
       compose: (text, next) => { snapshot = { text }; return compose(stripMetadata(text), next); }
     };`)({ context: { selection: null } });
@@ -55,13 +55,45 @@ test('thread/comment extension fields, parents and tombstones round-trip without
 
 for (const [i, body] of [
   '<!--mc:threads:begin-->\n<!--mc:t {}-->\n',
-  block([t]) + '\nTrailing prose\n',
   block([t]) + block([t]),
 ].entries()) {
-  test(`incomplete, misplaced, or duplicate metadata blocks fail closed: ${i}`,  () => {
+  test(`incomplete or duplicate metadata blocks fail closed: ${i}`,  () => {
     expect(() => core().decode(body)).toThrow();
   });
 }
+
+const anchored = '# Title\n\n<!--mc:a:a1-->text<!--mc:/a:a1--> here\n';
+for (const [name, tail, moved] of [
+  ['on the next line', 'More.\n', 'More.\n'],
+  ['on the marker line', null, 'More.\n'],
+  ['after blank lines', '\n\n    code\n\nMore.', '    code\n\nMore.'],
+  ['a list', '\n- one\n- two\n', '- one\n- two\n'],
+] as const) for (const eol of ['\n', '\r\n']) {
+  test(`text typed after the comments is kept and the comments move to the end: ${name} ${JSON.stringify(eol)}`, () => {
+    const c = core(), convert = (text: string) => text.replaceAll('\n', eol);
+    const text = convert(anchored + '\n' + (tail === null ? block([t]).trimEnd() + 'More.\n' : block([t]) + tail));
+    const parsed = c.decode(text);
+    expect(parsed.threads[0].anchor.quote).toBe('text');
+    const written = c.compose(text, parsed);
+    expect(written).toBe(convert(anchored + '\n' + moved.trimEnd() + '\n\n' + block([t])));
+    expect(c.compose(written, c.decode(written))).toBe(written);
+  });
+}
+
+test('comments can be anchored to text typed after the comments block', () => {
+  const c = core(), text = anchored + '\n' + block([t]) + 'More words.\n\n<!--mc:a:b2-->Second<!--mc:/a:b2--> part.\n';
+  c.decode(text);
+  expect(c.markerLocation(text, 'b2').quote).toBe('Second');
+  const { body, offset } = c.splitMetadata(text), at = text.indexOf('words');
+  expect(body.slice(offset(at), offset(at + 5))).toBe('words');
+  expect(offset(text.indexOf('"quote"'))).toBeNull();
+});
+
+test('removing the last comment keeps the text typed after the block', () => {
+  const c = core(), text = 'Body.\n\n' + block([t]) + 'More.\n';
+  c.decode(text);
+  expect(c.compose(text, { version: 1, threads: [] })).toBe('Body.\n\nMore.\n');
+});
 
 for (const [body, selected] of [
   ['```js\nconst x = 1;\n```\n', 'const x'],

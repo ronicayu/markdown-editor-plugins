@@ -781,3 +781,25 @@ test('undoing an automatically saved comment is an unsaved change, not a silent 
   await expect(page.locator('#save-file')).toBeEnabled();
   expect(await disk()).toContain('Undo me');
 });
+
+test('typing at the end of a commented document keeps comments working', async ({ page }) => {
+  await open(page); await install(page); await compose(page, 'First note');
+  await expect(frame(page).getByRole('article')).toContainText('First note');
+  await page.locator('#toggle-source').click();
+  await page.locator('.cm-content').click(); await page.keyboard.press('Meta+End'); await page.keyboard.type('Written last.');
+  await expect(frame(page).getByRole('article')).toContainText('First note');
+  await expect(frame(page).getByRole('alert')).toBeHidden();
+  await page.locator('#save-file').click(); await expect(page.locator('#save-file')).toBeDisabled();
+  await page.locator('.cm-line').filter({ hasText: 'Written last.' }).last().evaluate(line => {
+    const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT); let node: Node | null;
+    while ((node = walker.nextNode()) && !node.textContent!.includes('Written last.')) { /* skip */ }
+    const at = node!.textContent!.indexOf('Written last.'), range = document.createRange(); range.setStart(node!, at); range.setEnd(node!, at + 7);
+    const selection = getSelection()!; selection.removeAllRanges(); selection.addRange(range);
+  });
+  await page.getByRole('button', { name: 'Add comment', exact: true }).click();
+  await frame(page).getByLabel('Comment', { exact: true }).fill('Second note');
+  await frame(page).getByRole('button', { name: 'Add comment', exact: true }).click();
+  await expect(frame(page).getByRole('article')).toHaveCount(2);
+  const disk = await page.evaluate(() => (window as any).diskText('/workspace/first.md')) as string;
+  expect(disk).toMatch(/feedback\.\n\n<!--mc:a:(\w+)-->\nWritten<!--mc:\/a:\1--> last\.\n\n<!--mc:threads:begin-->\n[^]*<!--mc:threads:end-->\n$/);
+});

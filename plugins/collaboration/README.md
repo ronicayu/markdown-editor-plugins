@@ -16,7 +16,7 @@ The package requests explicit `document.write` permission at installation: comme
 
 ## Storage and external AI collaboration
 
-The plugin follows the Markdown Collab inline format. Commented text is wrapped by paired anchor markers, and threads are stored in a trailing block:
+The plugin follows the Markdown Collab inline format. Commented text is wrapped by paired anchor markers, and threads are stored in a block at the end of the document:
 
 ```text
 <!--mc:a:a1b2c-->Selected text<!--mc:/a:a1b2c-->
@@ -25,6 +25,8 @@ The plugin follows the Markdown Collab inline format. Commented text is wrapped 
 <!--mc:t {"id":"a1b2c","quote":"Selected text","status":"open","comments":[{"id":"c1","author":"You","ts":"2026-11-27T00:00:00.000Z","body":"Please clarify this."}]}-->
 <!--mc:threads:end-->
 ```
+
+Text typed after the block is ordinary document text: comments keep working, and the block moves back to the end with the next comment change.
 
 At Markdown block boundaries, markers can occupy separate lines. This preserves paragraphs, lists, and fenced code blocks. Source selections can include adjacent Markdown syntax to keep those blocks intact.
 
