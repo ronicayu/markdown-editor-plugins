@@ -24,7 +24,7 @@ async function open(page: Page, text = initial) {
 async function install(page: Page, manifest: unknown = plugin) {
   await page.evaluate(() => (window as any).nativeMenu('manage-plugins'));
   // The shipped zip is installed as users install it; variants use the legacy single-file form.
-  await page.getByLabel('Install plugin package').setInputFiles(manifest === plugin
+  await page.locator('.plugins-dialog input[type="file"]').setInputFiles(manifest === plugin
     ? { name: 'collaboration.mdplugin', mimeType: 'application/zip', buffer: archive }
     : { name: 'collaboration.mdplugin.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(manifest)) });
   await page.getByRole('checkbox').check();
@@ -686,6 +686,7 @@ test('uninstall/reinstall leaves persisted comments intact and never saves autom
   const disk = await savedText(page);
   await page.evaluate(() => (window as any).nativeMenu('manage-plugins'));
   await page.getByRole('button', { name: 'Remove Markdown Collaboration', exact: true }).click();
+  await page.getByRole('button', { name: 'Remove plugin', exact: true }).click();
   await page.keyboard.press('Escape');
   await expect(page.locator('.plugin-sidebar')).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).diskText('/workspace/first.md'))).toBe(disk);

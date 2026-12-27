@@ -18,7 +18,7 @@ Ask an AI that can edit your file to append a suggestion in this format:
 -->
 ```
 
-The original must occur exactly once before the comment. The AI Review command proposes replacing it and removing the comment. It processes one suggestion per run and refuses ambiguous matches. This is a new example format, not a markdown-collab-plugin compatibility layer. Existing file-change reconciliation still applies: clean files refresh; unsaved drafts are protected from external edits.
+The original must occur exactly once before the comment. The AI Review sidebar lists all suggestions; applying one replaces the original and removes the comment. It refuses ambiguous matches. This is a new example format, not a markdown-collab-plugin compatibility layer. Existing file-change reconciliation still applies: clean files refresh; unsaved drafts are protected from external edits.
 
 ## Startup loading
 

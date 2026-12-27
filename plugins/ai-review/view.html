@@ -1,0 +1,25 @@
+<style>
+  :root { color-scheme: light dark; font: 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; --surface: #fff; --page: #f5f7fb; --text: #253047; --muted: #59677b; --border: #dce3ed; --accent: #245cbe; --error: #b42318; --removed: #fdeceb; --added: #e6f4ea; }
+  @media (prefers-color-scheme: dark) { :root { --surface: #1d232e; --page: #171c24; --text: #e0e6f0; --muted: #a7b2c5; --border: #374254; --accent: #9cbdff; --error: #ff9d94; --removed: #45282b; --added: #203b2b; } }
+  * { box-sizing: border-box; } [hidden] { display: none !important; }
+  body { margin: 0; padding: 14px; background: var(--page); color: var(--text); }
+  article { padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); margin-bottom: 12px; }
+  article.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  h2 { font-size: 11px; color: var(--muted); font-weight: 500; margin: 0; }
+  p { line-height: 1.6; overflow-wrap: anywhere; white-space: pre-wrap; margin: 6px 0; }
+  .text { display: block; width: 100%; margin: 0; padding: 8px 10px; border-radius: 6px; color: inherit; font: inherit; line-height: 1.5; text-align: left; overflow-wrap: anywhere; white-space: pre-wrap; max-height: 160px; overflow: auto; }
+  .label { display: block; margin: 10px 0 4px; color: var(--muted); font-size: 11px; }
+  .before { border: 0; background: var(--removed); } .after { background: var(--added); }
+  .actions { display: flex; justify-content: flex-end; gap: 5px; margin-top: 12px; }
+  button { font: inherit; cursor: pointer; } button:disabled { opacity: .5; cursor: default; }
+  .actions button { border: 0; border-radius: 6px; padding: 7px 10px; background: transparent; color: var(--accent); }
+  .actions button:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+  .actions button.primary { background: var(--accent); color: var(--surface); font-weight: 600; }
+  button:focus-visible, article:focus-visible, #empty:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .problem, #error { color: var(--error); } #status { color: var(--muted); font-size: 11px; }
+  #empty { text-align: center; padding: 38px 12px; } #empty p { color: var(--muted); font-size: 11px; }
+</style>
+<p id="error" role="alert" hidden></p>
+<div id="suggestions"></div>
+<div id="empty" tabindex="-1" hidden><strong>No AI suggestions here</strong><p>Ask an AI that can edit this file to add its suggestions as mdview-suggestion comments.</p></div>
+<p id="status" role="status">Loading document…</p>

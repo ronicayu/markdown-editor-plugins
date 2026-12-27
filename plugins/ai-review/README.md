@@ -1,8 +1,8 @@
 # AI Review plugin
 
-Reviews one suggestion at a time that an external AI appended to a Markdown document. It needs no AI service, credentials or network access.
+Reviews the suggestions that an external AI added to a Markdown document. It needs no AI service, credentials or network access.
 
-Ask an AI that can edit your file to append:
+Ask an AI that can edit your file to add each suggestion after the text it is about:
 
 ```html
 <!--mdview-suggestion
@@ -10,6 +10,13 @@ Ask an AI that can edit your file to append:
 -->
 ```
 
-Open the document, then choose **Review next AI suggestion** in **Plugins → Manage Plugins…**. The plugin proposes replacing the original text and removing the comment; you review the change before it is applied as one undoable draft edit. The original must occur exactly once before the comment. Try it with `example.md`.
+Open the document and choose **AI suggestions** above it. The sidebar lists every suggestion with its reason and the text before and after, and marks the text in the document.
 
-Permissions: `document.read`, `document.propose` (every edit needs your approval).
+- **Apply** replaces the original text and removes the comment, as one draft edit that you can undo.
+- **Dismiss** removes only the comment.
+
+The original must occur exactly once before its comment. Otherwise the sidebar says so and offers only Dismiss. Try it with `example.md`.
+
+The sidebar shows one plugin at a time: to go back to your comments, choose **Document comments**.
+
+Permissions: `document.read`, `document.write` (nothing changes until you choose Apply or Dismiss), `document.decorate`, `ui.view`. Version 0.1 asked for `document.propose` and had a command in the Plugins dialog; the new permissions need your approval when you install this version.
