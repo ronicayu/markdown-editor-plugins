@@ -5,7 +5,7 @@ Plugins for [Markdown Editor](https://github.com/ronicayu/markdown-editor-downlo
 | Plugin | What it does |
 |---|---|
 | [Markdown Collaboration](plugins/collaboration/) | Select text to add comments; replies, resolve and reopen in a docked review sidebar. Comments are stored in the Markdown file. |
-| [AI Review](plugins/ai-review/) | Review and apply suggestions an external AI appended to your document. |
+| [AI Review](plugins/ai-review/) | Review the suggestions an external AI added to your document in a docked sidebar, and apply or dismiss each. |
 
 ## Install a plugin
 
