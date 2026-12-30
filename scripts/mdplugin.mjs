@@ -4,12 +4,14 @@
 //   node scripts/mdplugin.mjs validate plugins/<name>
 //   node scripts/mdplugin.mjs pack plugins/<name> [--out dist]
 //   node scripts/mdplugin.mjs pack --all [--out dist]
+//   node scripts/mdplugin.mjs index <marketplace.json> <archive.mdplugin> --url <download-url> [--name <marketplace name>]
+//   node scripts/mdplugin.mjs validate-index <marketplace.json>
 //
 // Requires Node.js 22.2+ (zlib.crc32). No dependencies.
 import { createHash } from 'node:crypto';
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { crc32, deflateRawSync } from 'node:zlib';
+import { crc32, deflateRawSync, inflateRawSync } from 'node:zlib';
 
 // Mirrors the editor's API v1 rules (Markdown Editor src/plugin-manifest.ts).
 export const PERMISSIONS = ['document.read', 'document.propose', 'document.write', 'document.save', 'document.selection', 'document.decorate', 'ui.view'];
@@ -118,7 +120,111 @@ export async function pack(dir, out = 'dist') {
   return { target, sha256, manifest: result.manifest };
 }
 
+// Reads a .mdplugin (zip) into a map of path → bytes. Enough for the archives
+// `zip` writes and for folders zipped by hand; the editor's reader is stricter.
+export function unzip(archive) {
+  const files = new Map();
+  let end = -1;
+  for (let i = archive.length - 22; i >= Math.max(0, archive.length - 65557); i--) if (archive.readUInt32LE(i) === 0x06054b50) { end = i; break; }
+  if (end < 0) throw new Error('not a zip archive.');
+  let at = archive.readUInt32LE(end + 16);
+  for (let i = archive.readUInt16LE(end + 10); i > 0; i--) {
+    if (archive.readUInt32LE(at) !== 0x02014b50) throw new Error('corrupt zip directory.');
+    const method = archive.readUInt16LE(at + 10), packed = archive.readUInt32LE(at + 20), nameLength = archive.readUInt16LE(at + 28);
+    const local = archive.readUInt32LE(at + 42), name = archive.toString('utf8', at + 46, at + 46 + nameLength);
+    at += 46 + nameLength + archive.readUInt16LE(at + 30) + archive.readUInt16LE(at + 32);
+    if (name.endsWith('/')) continue;
+    const data = local + 30 + archive.readUInt16LE(local + 26) + archive.readUInt16LE(local + 28), raw = archive.subarray(data, data + packed);
+    files.set(name, method === 8 ? inflateRawSync(raw) : Buffer.from(raw));
+  }
+  return files;
+}
+
+// --- Marketplaces -----------------------------------------------------------
+// A marketplace is one JSON file listing plugins the editor can install:
+//
+//   { "marketplaceVersion": 1, "name": "…", "description": "…",
+//     "plugins": [{ "id", "name", "version", "description", "permissions",
+//                   "url": "https://…/x.mdplugin", "sha256": "<hex>", "homepage"? }] }
+//
+// The editor downloads `url`, refuses it unless its SHA-256 matches, and checks
+// the package's own id and version against the entry. Mirrors the editor's
+// rules (Markdown Editor src/marketplace.ts).
+export const MARKETPLACE_LIMITS = { plugins: 200, name: 80, description: 1000, url: 2000 };
+
+export function validateMarketplace(m) {
+  const errors = [], err = message => errors.push(message);
+  const text = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max;
+  const https = v => { try { return typeof v === 'string' && v.length <= MARKETPLACE_LIMITS.url && new URL(v).protocol === 'https:'; } catch { return false; } };
+  if (!m || typeof m !== 'object' || Array.isArray(m)) return ['the marketplace must be a JSON object.'];
+  if (m.marketplaceVersion !== 1) err('marketplaceVersion must be 1.');
+  if (!text(m.name, MARKETPLACE_LIMITS.name)) err(`name is required (max ${MARKETPLACE_LIMITS.name} characters).`);
+  if (m.description !== undefined && (typeof m.description !== 'string' || m.description.length > MARKETPLACE_LIMITS.description)) err('description must be a string.');
+  if (!Array.isArray(m.plugins) || m.plugins.length > MARKETPLACE_LIMITS.plugins) return [...errors, `plugins must be an array (max ${MARKETPLACE_LIMITS.plugins}).`];
+  for (const [i, p] of m.plugins.entries()) {
+    const at = `plugins[${i}]`;
+    if (!text(p?.id, 100) || !/^[a-z0-9]+(?:[.-][a-z0-9]+)+$/.test(p.id)) err(`${at}.id is invalid.`);
+    if (!text(p?.name, 80)) err(`${at}.name is required.`);
+    if (!text(p?.version, 40)) err(`${at}.version is required.`);
+    if (typeof p?.description !== 'string' || p.description.length > 1000) err(`${at}.description must be a string.`);
+    if (!Array.isArray(p?.permissions) || p.permissions.some(x => !PERMISSIONS.includes(x))) err(`${at}.permissions must be drawn from: ${PERMISSIONS.join(', ')}.`);
+    if (!https(p?.url)) err(`${at}.url must be an https:// address.`);
+    if (typeof p?.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(p.sha256)) err(`${at}.sha256 must be 64 lowercase hex digits.`);
+    if (p?.homepage !== undefined && !https(p.homepage)) err(`${at}.homepage must be an https:// address.`);
+  }
+  if (Array.isArray(m.plugins) && new Set(m.plugins.map(p => p?.id)).size !== m.plugins.length) err('duplicate plugin ids.');
+  return errors;
+}
+
+// Adds a packaged plugin to a marketplace file, or replaces its entry. The
+// entry is read from the archive itself, so it describes exactly the bytes at `url`.
+export async function addToMarketplace(file, archivePath, url, { name, description, homepage } = {}) {
+  const archive = await readFile(archivePath);
+  const entries = unzip(archive), root = entries.has('plugin.json') ? '' : `${[...entries.keys()][0]?.split('/')[0]}/`;
+  const manifest = JSON.parse(entries.get(`${root}plugin.json`)?.toString('utf8') ?? 'null');
+  if (!manifest?.id) throw new Error(`${archivePath} has no plugin.json.`);
+  const existing = await readFile(file, 'utf8').then(JSON.parse, error => { if (error.code === 'ENOENT') return null; throw error; });
+  const marketplace = existing ?? { marketplaceVersion: 1, name: name ?? 'Plugins', plugins: [] };
+  if (name) marketplace.name = name;
+  if (description) marketplace.description = description;
+  const entry = {
+    id: manifest.id, name: manifest.name, version: manifest.version, description: manifest.description ?? '',
+    permissions: manifest.permissions ?? [], url, sha256: createHash('sha256').update(archive).digest('hex'),
+    ...(homepage ? { homepage } : {}),
+  };
+  const plugins = [...(marketplace.plugins ?? []).filter(p => p.id !== entry.id), entry].sort((a, b) => a.name.localeCompare(b.name));
+  const { marketplaceVersion, name: title, description: about, plugins: _, ...rest } = marketplace;
+  const result = { marketplaceVersion, name: title, ...(about ? { description: about } : {}), ...rest, plugins };
+  const errors = validateMarketplace(result);
+  if (errors.length) throw new Error(`${file} would be invalid:\n  - ${errors.join('\n  - ')}`);
+  await mkdir(path.dirname(path.resolve(file)), { recursive: true });
+  await writeFile(file, `${JSON.stringify(result, null, 2)}\n`);
+  return entry;
+}
+
+function option(args, flag) {
+  const at = args.indexOf(flag);
+  return at >= 0 ? args.splice(at, 2)[1] : undefined;
+}
+
 async function main([command, ...args]) {
+  if (command === 'index') {
+    const url = option(args, '--url'), name = option(args, '--name'), description = option(args, '--description'), homepage = option(args, '--homepage');
+    const [file, archive] = args;
+    if (!file || !archive || !url) { console.error('usage: mdplugin.mjs index <marketplace.json> <archive.mdplugin> --url <download-url> [--name <name>] [--description <text>] [--homepage <url>]'); process.exit(2); }
+    try { const entry = await addToMarketplace(file, archive, url, { name, description, homepage }); console.log(`${file}: ${entry.id} ${entry.version}`); }
+    catch (error) { console.error(String(error.message ?? error)); process.exit(1); }
+    return;
+  }
+  if (command === 'validate-index') {
+    const [file] = args;
+    if (!file) { console.error('usage: mdplugin.mjs validate-index <marketplace.json>'); process.exit(2); }
+    let errors;
+    try { errors = validateMarketplace(JSON.parse(await readFile(file, 'utf8'))); } catch (error) { errors = [String(error.message ?? error)]; }
+    if (errors.length) { console.error(`✗ ${file}\n  - ${errors.join('\n  - ')}`); process.exit(1); }
+    console.log(`✓ ${file}`);
+    return;
+  }
   const outAt = args.indexOf('--out'), out = outAt >= 0 ? args.splice(outAt, 2)[1] : 'dist';
   const dirs = args.includes('--all') ? (await readdir('plugins', { withFileTypes: true })).filter(d => d.isDirectory()).map(d => path.join('plugins', d.name)) : args;
   if (!['validate', 'pack'].includes(command) || !dirs.length) { console.error('usage: mdplugin.mjs validate|pack <plugin-dir...> | --all [--out dist]'); process.exit(2); }
