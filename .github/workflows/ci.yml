@@ -12,6 +12,10 @@ jobs:
         with: { node-version: '24' }
       - run: node scripts/mdplugin.mjs validate --all
       - run: node scripts/mdplugin.mjs pack --all
+      - name: Every package makes a valid marketplace entry
+        run: |
+          for f in dist/*.mdplugin; do node scripts/mdplugin.mjs index ci/marketplace.json "$f" --url "https://example.com/$(basename "$f")" --name CI; done
+          node scripts/mdplugin.mjs validate-index ci/marketplace.json
       - uses: actions/upload-artifact@v4
         with: { name: plugins, path: dist/ }
   editor-e2e:

@@ -3,6 +3,8 @@ name: Release plugin
 on:
   push: { tags: ['*-v*'] }
 permissions: { contents: write }
+# Releases update one shared marketplace.json; two at once must not overwrite each other.
+concurrency: { group: marketplace-index, cancel-in-progress: false }
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -29,3 +31,19 @@ jobs:
             echo; echo "SHA-256: \`$(cut -d' ' -f1 "$file.sha256")\`"
           } > notes.md
           gh release create "$GITHUB_REF_NAME" "$file" "$file.sha256" --title "${{ steps.meta.outputs.title }}" --notes-file notes.md
+      # The editor's built-in marketplace reads this file:
+      # https://github.com/<repo>/releases/download/marketplace/marketplace.json
+      - name: Update the marketplace index
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          name="${{ steps.meta.outputs.name }}"; version="${{ steps.meta.outputs.version }}"
+          file="dist/$name-$version.mdplugin"
+          gh release view marketplace > /dev/null 2>&1 || gh release create marketplace --latest=false \
+            --title "Marketplace index" --notes "The plugin list Markdown Editor's built-in marketplace reads. Updated by every plugin release."
+          mkdir -p index
+          gh release download marketplace --pattern marketplace.json --dir index 2> /dev/null || true
+          node scripts/mdplugin.mjs index index/marketplace.json "$file" \
+            --url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$name-$version.mdplugin" \
+            --name "Markdown Editor plugins" --description "Official plugins for Markdown Editor." \
+            --homepage "https://github.com/$GITHUB_REPOSITORY/tree/main/plugins/$name"
+          gh release upload marketplace index/marketplace.json --clobber
